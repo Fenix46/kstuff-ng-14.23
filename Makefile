@@ -101,6 +101,9 @@ FPKG_WRITE_OBJ := $(FPKG_BUILD)/fpkg_write_embed.o
 FPKG_ALIAS_IMAGES := $(FPKG_BUILD)/fpkg_alias_worker.bin
 FPKG_ALIAS_OBJ := $(FPKG_BUILD)/fpkg_alias_embed.o
 
+PYTHON ?= python3
+FW_PATCH_SCRIPT := scripts/patch_fw_1423.py
+
 YASM   ?= yasm
 NASM   ?= nasm
 HOSTCC ?= gcc
@@ -124,8 +127,9 @@ LDLIBS := -lkernel \
 
 all: kstuff.elf
 
-kstuff.elf: $(OBJS) $(FREESTANDING) $(FPKG_EMBED_OBJ) $(FPKG_WRITE_OBJ) $(FPKG_ALIAS_OBJ) Makefile
+kstuff.elf: $(OBJS) $(FREESTANDING) $(FPKG_EMBED_OBJ) $(FPKG_WRITE_OBJ) $(FPKG_ALIAS_OBJ) Makefile $(FW_PATCH_SCRIPT)
 	$(CC) -o $@ $(OBJS) $(FREESTANDING) $(FPKG_EMBED_OBJ) $(FPKG_WRITE_OBJ) $(FPKG_ALIAS_OBJ) $(LDLIBS) -Wl,-s
+	$(PYTHON) $(FW_PATCH_SCRIPT) $@
 
 %.o: %.c $(BUILD_CONFIG)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<

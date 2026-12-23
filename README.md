@@ -137,7 +137,7 @@ See the upstream [release history](https://github.com/EchoStretch/kstuff-ng/rele
 
 ## Building from source
 
-The repository's [build workflow](.github/workflows/build.yml) is the reference build recipe. It uses **Ubuntu 24.04**, the **PS5 Payload SDK**, **SQLite 3.46.1 compiled for PS5**, and the pinned crypto submodules.
+The repository's [build workflow](.github/workflows/build.yml) is the reference build recipe. It uses **Ubuntu 24.04**, a pinned **PS5 Payload SDK master** commit, **SQLite 3.46.1 compiled for PS5**, and the pinned crypto submodules. SDK release v0.50 predates firmware 14.23 (`crt/kernel.c` only goes up to 14.22), so the workflow builds a master commit that includes `case 0x14230000`; `make` also patches an old SDK-v0.50-linked `kstuff.elf` post-link so local builds with that release still initialize on 14.23.
 
 ### Prepare the toolchain
 
@@ -149,7 +149,7 @@ sudo apt-get install -y --no-install-recommends \
   build-essential binutils clang-18 lld-18 llvm-18 nasm yasm unzip
 ```
 
-Download and extract `ps5-payload-sdk.zip` from the [PS5 Payload SDK releases](https://github.com/ps5-payload-dev/sdk/releases). Set `PS5_PAYLOAD_SDK` to the extracted SDK directory. Follow the workflow's **Build SQLite 3.46.1 for PS5** step to install `sqlite3.h` and the PS5 `libsqlite3.a` into that SDK before building.
+Build the `ps5-payload-sdk` from source (`master` commit `dfcd88c` or newer, which contains the 14.23 CRT offsets) and point `PS5_PAYLOAD_SDK` at the installed directory. An older SDK release (v0.50) is also accepted because `make` patches the CRT firmware switch after linking. Follow the workflow's **Build SQLite 3.46.1 for PS5** step to install `sqlite3.h` and the PS5 `libsqlite3.a` into that SDK before building.
 
 ### Clone and build
 
