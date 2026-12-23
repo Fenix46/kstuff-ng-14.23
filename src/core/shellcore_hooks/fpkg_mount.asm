@@ -30,8 +30,11 @@ BITS 64
 
 %define FPKG_FIH_SIZE                     0x1000
 %define FPKG_SUPERBLOCK_SIZE              0x5A0
-%define FPKG_STAGING_SIZE                 (FPKG_FIH_SIZE + FPKG_SUPERBLOCK_SIZE)
-%define FPKG_STACK_SIZE                   0x15B8
+%define FPKG_CNT_HEADER_SIZE              0x100
+%define FPKG_STAGING_SIZE                 (FPKG_FIH_SIZE + FPKG_SUPERBLOCK_SIZE + FPKG_CNT_HEADER_SIZE)
+%define FPKG_STACK_SIZE                   0x16B8
+%define FPKG_FIH_SIGNED_OFFSET            0x05
+%define FPKG_FIH_CNT_OFFSET               0x58
 
 %define FPKG_OPT_STAGE1_IMAGE             0x00
 %define FPKG_OPT_STAGE1_SUPERBLOCK_OFFSET 0x20
@@ -135,24 +138,92 @@ fpkg_mount_hook:
     mov edx, 4                     ; outer superblock snapshot read
     call fpkg_trace
 
-    mov edi, ebx
-    CALL_ABS_PLACEHOLDER FPKG_CLOSE_TARGET_PLACEHOLDER
-
-    ; Avoid invoking the comparatively expensive control protocol for native
-    ; packages. Full structural validation is performed again by kstuff CHECK.
+    ; Only finalized debug images (FIH magic + debug signed byte 0x00) are
+    ; eligible. Retail-signed (0x80) images keep the stock mount path.
     cmp dword [rsp], 0x4849467F     ; "\x7fFIH"
-    jne .call_original
+    je .fih_magic_ok
+    mov esi, FPKG_CONTROL_TRACE
+    mov edx, 10                    ; rejected: not an FIH header
+    mov r8, [rsp]
+    xor r9d, r9d
+    call fpkg_control
+    jmp .close_and_call_original
+.fih_magic_ok:
+    cmp byte [rsp + FPKG_FIH_SIGNED_OFFSET], 0
+    je .fih_debug_ok
+    mov esi, FPKG_CONTROL_TRACE
+    mov edx, 11                    ; rejected: retail-signed FIH
+    mov r8, [rsp]
+    xor r9d, r9d
+    call fpkg_control
+    jmp .close_and_call_original
+.fih_debug_ok:
     cmp word [rsp + FPKG_FIH_SIZE + FPKG_SUPERBLOCK_MODE_OFFSET], FPKG_MODE_NATIVE_ENCRYPTED
-    jne .call_original
+    je .fih_mode_ok
+    mov esi, FPKG_CONTROL_TRACE
+    mov edx, 12                    ; rejected: unsupported superblock mode
+    mov r8, [rsp + FPKG_FIH_SIZE + FPKG_SUPERBLOCK_MODE_OFFSET]
+    xor r9d, r9d
+    call fpkg_control
+    jmp .close_and_call_original
+.fih_mode_ok:
+
+    ; Plaintext/no-auth marker: seed "PPRPLAIN-NOAUTH!".
     mov rax, 0x4E49414C50525050     ; "PPRPLAIN" in memory byte order
     cmp [rsp + FPKG_FIH_SIZE + FPKG_SUPERBLOCK_SEED_OFFSET], rax
-    jne .call_original
+    jne .read_native_cnt
     mov rax, 0x21485455414F4E2D     ; "-NOAUTH!" in memory byte order
     cmp [rsp + FPKG_FIH_SIZE + FPKG_SUPERBLOCK_SEED_OFFSET + 8], rax
-    jne .call_original
+    jne .read_native_cnt
+    jmp .staging_accept_plaintext
 
+.read_native_cnt:
+    ; Native AES-XTS debug image: snapshot the embedded CNT header so the
+    ; kernel can derive the debug image keys from its content id.
+    mov edi, ebx
+    lea rsi, [rsp + FPKG_FIH_SIZE + FPKG_SUPERBLOCK_SIZE]
+    mov edx, FPKG_CNT_HEADER_SIZE
+    mov rcx, [rsp + FPKG_FIH_CNT_OFFSET]
+    call .pread_exact
+    test eax, eax
+    jz .cnt_read_ok
+    mov esi, FPKG_CONTROL_TRACE
+    mov edx, 13                    ; rejected: CNT header read failed
+    mov r8, [rsp + FPKG_FIH_CNT_OFFSET]
+    xor r9d, r9d
+    call fpkg_control
+    jmp .close_and_call_original
+.cnt_read_ok:
+    cmp dword [rsp + FPKG_FIH_SIZE + FPKG_SUPERBLOCK_SIZE], 0x544E437F ; "\x7fCNT"
+    je .cnt_magic_ok
+    mov esi, FPKG_CONTROL_TRACE
+    mov edx, 14                    ; rejected: CNT magic mismatch
+    mov r8, [rsp + FPKG_FIH_SIZE + FPKG_SUPERBLOCK_SIZE]
+    xor r9d, r9d
+    call fpkg_control
+    jmp .close_and_call_original
+.cnt_magic_ok:
+    mov esi, FPKG_CONTROL_TRACE
+    mov edx, 15                    ; native debug package accepted
+    mov r8, [rsp + FPKG_FIH_SIZE + FPKG_SUPERBLOCK_SIZE]
+    xor r9d, r9d
+    call fpkg_control
+    mov edx, 5                     ; native debug package accepted
+    call fpkg_trace
+    jmp .close_and_begin
+
+.staging_accept_plaintext:
+    mov esi, FPKG_CONTROL_TRACE
+    mov edx, 16                    ; plaintext/no-auth marker accepted
+    mov r8, [rsp + FPKG_FIH_SIZE + FPKG_SUPERBLOCK_MODE_OFFSET]
+    xor r9d, r9d
+    call fpkg_control
     mov edx, 5                     ; plaintext/no-auth marker accepted
     call fpkg_trace
+
+.close_and_begin:
+    mov edi, ebx
+    CALL_ABS_PLACEHOLDER FPKG_CLOSE_TARGET_PLACEHOLDER
     or r15d, FPKG_HOOK_PLAINTEXT_BIT
 
     ; BEGIN(version=8)

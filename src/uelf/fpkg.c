@@ -39,7 +39,9 @@ enum {
     FPKG_PLAINTEXT_PROTOCOL_VERSION = KSTUFF_FPKG_PROTOCOL_VERSION,
     FPKG_FIH_SIZE = 0x1000,
     FPKG_SUPERBLOCK_SIZE = 0x5a0,
-    FPKG_STAGING_SIZE = FPKG_FIH_SIZE + FPKG_SUPERBLOCK_SIZE,
+    FPKG_CNT_HEADER_SIZE = 0x100,
+    FPKG_STAGING_SIZE = FPKG_FIH_SIZE + FPKG_SUPERBLOCK_SIZE
+                      + FPKG_CNT_HEADER_SIZE,
     FPKG_CONTROL_BEGIN = 1,
     FPKG_CONTROL_WRITE = 2,
     FPKG_CONTROL_CHECK = 3,
@@ -58,6 +60,10 @@ static void reset_fpkg_transient_state(void)
                      __ATOMIC_RELEASE);
     for(size_t i = 0; i < SHARED_FPKG_PLAINTEXT_LATCH_SLOTS; i++)
     {
+        __atomic_store_n(&shared_area.fpkg_plaintext_latches[i].fake_xts_handle,
+                         0, __ATOMIC_RELEASE);
+        __atomic_store_n(&shared_area.fpkg_plaintext_latches[i].fake_cmac_handle,
+                         0, __ATOMIC_RELEASE);
         __atomic_store_n(&shared_area.fpkg_plaintext_latches[i].state, 0,
                          __ATOMIC_RELEASE);
         __atomic_store_n(&shared_area.fpkg_plaintext_latches[i].td, 0,
@@ -84,6 +90,9 @@ static void reset_fpkg_transient_state(void)
  */
 #define FPKG_PFS_PLAINTEXT_XTS_HANDLE  (UINT32_MAX - 2u)
 #define FPKG_PFS_PLAINTEXT_CMAC_HANDLE (UINT32_MAX - 3u)
+
+#define IDX_TO_HANDLE(x) (0x13374100 | ((uint8_t)((x)+1)))
+#define HANDLE_TO_IDX(x) ((((x) & 0xffffff00) == 0x13374100 ? ((int)(uint8_t)(x)) : (int)0) - 1)
 
 static const uint8_t fpkg_plaintext_seed_marker[16] =
     "PPRPLAIN-NOAUTH!";
@@ -256,6 +265,8 @@ static uint64_t validate_fpkg_plaintext_staging(
     const uint8_t* sblock = staging->superblock;
     uint64_t failed = 0;
     if(memcmp(fih, "\x7f" "FIH", 4)) failed |= 1ull << 0;
+    /* Only debug-signed finalized images (signed byte 0x00) are staged. */
+    if(fih[5] != 0) failed |= 1ull << 10;
     if(load_u64_unaligned(fih + 0x10) != 0x10000) failed |= 1ull << 1;
     if(load_u64_unaligned(fih + 0x28) != 0x10000) failed |= 1ull << 2;
     if(load_u64_unaligned(fih + 0x60) != 0x10000) failed |= 1ull << 3;
@@ -267,7 +278,30 @@ static uint64_t validate_fpkg_plaintext_staging(
     if(load_u64_unaligned(sblock + 0x20) != 0x10000) failed |= 1ull << 7;
     if(memcmp(sblock + 0x370, fpkg_plaintext_seed_marker,
               sizeof(fpkg_plaintext_seed_marker)))
-        failed |= 1ull << 9;
+    {
+        /*
+         * Native (AES-XTS) debug packages have a random seed instead of the
+         * plaintext marker. Their content id lives in the embedded CNT header
+         * and is needed to derive the debug image keys.
+         */
+        const uint8_t* cnt = staging->cnt_header;
+        if(memcmp(cnt, "\x7f" "CNT", 4))
+            failed |= 1ull << 9;
+        const uint8_t* content_id = cnt + 0x40;
+        size_t content_len = 0;
+        while(content_len < 48 && content_id[content_len])
+        {
+            if(content_id[content_len] < 0x20
+            || content_id[content_len] > 0x7e)
+            {
+                failed |= 1ull << 11;
+                break;
+            }
+            content_len++;
+        }
+        if(content_len < 16 || content_len > 48)
+            failed |= 1ull << 11;
+    }
     return failed;
 }
 
@@ -405,6 +439,7 @@ static void release_fpkg_plaintext_staging(uint64_t td)
     __atomic_store_n(&staging->bytes_written, 0, __ATOMIC_RELAXED);
     memset(staging->fih, 0, sizeof(staging->fih));
     memset(staging->superblock, 0, sizeof(staging->superblock));
+    memset(staging->cnt_header, 0, sizeof(staging->cnt_header));
     __atomic_store_n(&staging->td, 0, __ATOMIC_RELEASE);
 }
 
@@ -427,6 +462,7 @@ static int begin_current_fpkg_plaintext_staging(uint64_t td)
         return EBUSY;
     memset(staging->fih, 0, sizeof(staging->fih));
     memset(staging->superblock, 0, sizeof(staging->superblock));
+    memset(staging->cnt_header, 0, sizeof(staging->cnt_header));
     __atomic_store_n(&staging->bytes_written, 0, __ATOMIC_RELEASE);
     return 0;
 }
@@ -463,9 +499,15 @@ static int write_current_fpkg_plaintext_staging(uint64_t td,
         if(fih_size < size)
             memcpy(staging->superblock, chunk + fih_size, size - fih_size);
     }
-    else
+    else if(offset < FPKG_FIH_SIZE + FPKG_SUPERBLOCK_SIZE)
     {
         memcpy(staging->superblock + (offset - FPKG_FIH_SIZE), chunk, size);
+    }
+    else
+    {
+        memcpy(staging->cnt_header
+                   + (offset - FPKG_FIH_SIZE - FPKG_SUPERBLOCK_SIZE),
+               chunk, size);
     }
     __atomic_store_n(&staging->bytes_written, offset + size,
                      __ATOMIC_RELEASE);
@@ -600,6 +642,28 @@ static int rollback_current_fpkg_plaintext_key_pair(uint64_t td)
     return 0;
 }
 
+static void record_current_fpkg_fake_pair(uint64_t td, uint32_t xts_handle,
+                                          uint32_t cmac_handle)
+{
+    for(size_t i = 0; i < SHARED_FPKG_PLAINTEXT_LATCH_SLOTS; i++)
+    {
+        struct kstuff_fpkg_plaintext_latch* latch =
+            &shared_area.fpkg_plaintext_latches[i];
+        if(__atomic_load_n(&latch->td, __ATOMIC_ACQUIRE) != td)
+            continue;
+        __atomic_store_n(&latch->fake_xts_handle, xts_handle, __ATOMIC_RELEASE);
+        __atomic_store_n(&latch->fake_cmac_handle, cmac_handle, __ATOMIC_RELEASE);
+        return;
+    }
+}
+
+static void unregister_fake_handle(uint32_t handle)
+{
+    int key = HANDLE_TO_IDX(handle);
+    if(key >= 0)
+        (void)unregister_fake_key(key);
+}
+
 static void forget_current_fpkg_plaintext_key_pair(void)
 {
     uint64_t td;
@@ -614,6 +678,8 @@ static void forget_current_fpkg_plaintext_key_pair(void)
             __atomic_fetch_and(&latch->state,
                                ~(uint64_t)FPKG_PFS_SESSION_PAIR_OWNED,
                                __ATOMIC_ACQ_REL);
+            __atomic_store_n(&latch->fake_xts_handle, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&latch->fake_cmac_handle, 0, __ATOMIC_RELEASE);
             return;
         }
     }
@@ -633,8 +699,18 @@ static void clear_current_fpkg_plaintext_latch(int mount_failed)
             continue;
         uint64_t state = __atomic_exchange_n(&latch->state, 0,
                                              __ATOMIC_ACQ_REL);
+        uint64_t fake_xts = __atomic_exchange_n(&latch->fake_xts_handle, 0,
+                                                __ATOMIC_ACQ_REL);
+        uint64_t fake_cmac = __atomic_exchange_n(&latch->fake_cmac_handle, 0,
+                                                 __ATOMIC_ACQ_REL);
         if(mount_failed && (state & FPKG_PFS_SESSION_PAIR_OWNED))
+        {
+            if(fake_xts)
+                unregister_fake_handle((uint32_t)fake_xts);
+            if(fake_cmac)
+                unregister_fake_handle((uint32_t)fake_cmac);
             (void)release_fpkg_plaintext_key_pair(NULL, NULL);
+        }
         __atomic_store_n(&latch->td, 0,
                          __ATOMIC_RELEASE);
     }
@@ -716,6 +792,9 @@ int control_fpkg_plaintext_request(uint64_t magic, uint64_t mode,
                 &shared_area.metrics.fpkg_plaintext_hook_value, arg2,
                 __ATOMIC_RELAXED);
 #endif
+        if(arg0 >= 10)
+            KLOGK(KLOGK_URGENT, "fpkg trace stage=%lu value=0x%lx",
+                  arg0, arg2);
         return 0;
     }
     uint64_t td = 0;
@@ -769,6 +848,12 @@ int control_fpkg_plaintext_request(uint64_t magic, uint64_t mode,
         if(__atomic_load_n(&staging->bytes_written, __ATOMIC_ACQUIRE)
                                                    != FPKG_STAGING_SIZE)
             failed |= 1ull << 8;
+        if(failed)
+            KLOGK(KLOGK_URGENT,
+                  "fpkg check fail=0x%lx fih0=0x%lx seed0=0x%lx cnt0=0x%lx",
+                  failed, load_u64_unaligned(staging->fih),
+                  load_u64_unaligned(staging->superblock + 0x370),
+                  load_u64_unaligned(staging->cnt_header));
         *result = failed;
         return 0;
     }
@@ -795,6 +880,9 @@ int control_fpkg_plaintext_request(uint64_t magic, uint64_t mode,
         release_fpkg_plaintext_staging(td);
     else
         METRIC_INC(fpkg_plaintext_profile_matches);
+    KLOGK(KLOGK_URGENT, "fpkg arm ok=%d seed0=0x%lx cnt0=0x%lx",
+          armed, load_u64_unaligned(staging->superblock + 0x370),
+          load_u64_unaligned(staging->cnt_header));
 #if KSTUFF_OBS
     log_word(0x46504b4741524d38ull); /* "FPKGARM8" */
     log_word(td);
@@ -975,9 +1063,6 @@ static void try_emulate_plaintext_clear_key_missing(uint64_t* regs)
 #endif
 }
 
-
-#define IDX_TO_HANDLE(x) (0x13374100 | ((uint8_t)((x)+1)))
-#define HANDLE_TO_IDX(x) ((((x) & 0xffffff00) == 0x13374100 ? ((int)(uint8_t)(x)) : (int)0) - 1)
 
 struct crypto_message_result
 {
@@ -1894,6 +1979,7 @@ enum {
     FPKG_P2_FAIL_CLEAR_SCOPE = 1 << 12,
     FPKG_P2_FAIL_CLEAR_FRAME = 1 << 13,
     FPKG_P2_FAIL_CLEAR_UNTRACKED = 1 << 14,
+    FPKG_P2_FAIL_NATIVE_KEY = 1 << 15,
 };
 
 static uint64_t fpkg_p2_lock_return(void)
@@ -2343,6 +2429,9 @@ static int fpkg_p2_ctx_has_synthetic_indices(uint64_t ctx)
         && xts == FPKG_P2_IDX_XTS_INDEX && cmac == FPKG_P2_IDX_CMAC_INDEX;
 }
 
+static int fpkg_p2_pair_synthetic_or_fake(uint32_t xts_handle,
+                                          uint32_t cmac_handle);
+
 /* Called at the emulated ClearKey (same syscall, before cleanup); regs are ClearKey's frame. */
 static uint64_t fpkg_p2_plant_cleanup(const uint64_t* regs, uint64_t td)
 {
@@ -2354,8 +2443,7 @@ static uint64_t fpkg_p2_plant_cleanup(const uint64_t* regs, uint64_t td)
     || !is_kernel_pointer(pfs)
     || copy_u32_from_kernel(&xts_handle, pfs + FPKG_P2_IDX_PFS_XTS_HANDLE)
     || copy_u32_from_kernel(&cmac_handle, pfs + FPKG_P2_IDX_PFS_CMAC_HANDLE)
-    || xts_handle != FPKG_PFS_PLAINTEXT_XTS_HANDLE
-    || cmac_handle != FPKG_PFS_PLAINTEXT_CMAC_HANDLE)
+    || !fpkg_p2_pair_synthetic_or_fake(xts_handle, cmac_handle))
         return FPKG_P2_CLEANUP_FAIL_PFS;
     // ctx+0x20 holds its pfs until cleanup starts, which pins the 0x878 offset on this firmware.
     if(kpeek64_checked(pfs + FPKG_P2_PFS_A53IO_CTX, &ctx)
@@ -2677,8 +2765,57 @@ static uint64_t fpkg_p2_emulate_verify_image(uint64_t* regs)
     if(__atomic_load_n(&staging->td, __ATOMIC_ACQUIRE) != latch_td
     || !__atomic_load_n(&staging->ready, __ATOMIC_ACQUIRE))
         return FPKG_P2_FAIL_STAGING;
+    const int is_plaintext =
+        !memcmp(staging->superblock + 0x370, fpkg_plaintext_seed_marker,
+                sizeof(fpkg_plaintext_seed_marker));
+    uint32_t xts_handle = FPKG_PFS_PLAINTEXT_XTS_HANDLE;
+    uint32_t cmac_handle = FPKG_PFS_PLAINTEXT_CMAC_HANDLE;
+    int fake_xts = -1;
+    int fake_cmac = -1;
+    if(!is_plaintext)
+    {
+        uint8_t content_id[48] = {0};
+        const uint8_t* cnt = staging->cnt_header;
+        size_t content_len = 0;
+        while(content_len < sizeof(content_id) && cnt[0x40 + content_len])
+            content_len++;
+        if(content_len < 16 || content_len > sizeof(content_id)
+        || memcmp(cnt, "\x7f" "CNT", 4))
+        {
+            KLOGK(KLOGK_URGENT, "P2 native cid invalid len=%lu cnt0=0x%lx",
+                  (unsigned long)content_len, load_u64_unaligned(cnt));
+            return FPKG_P2_FAIL_NATIVE_KEY;
+        }
+        memcpy(content_id, cnt + 0x40, content_len);
+        char cid_text[49] = {0};
+        memcpy(cid_text, content_id, content_len < 48 ? content_len : 48);
+        uint8_t ek[32], sk[32];
+        if(!pfs_derive_native_keys(content_id, staging->superblock + 0x370,
+                                   ek, sk))
+        {
+            KLOGK(KLOGK_URGENT, "P2 native key derive failed cid=%s", cid_text);
+            return FPKG_P2_FAIL_NATIVE_KEY;
+        }
+        fake_xts = register_fake_key(ek);
+        if(fake_xts < 0)
+            return FPKG_P2_FAIL_NATIVE_KEY;
+        fake_cmac = register_fake_key(sk);
+        if(fake_cmac < 0)
+        {
+            unregister_fake_key(fake_xts);
+            return FPKG_P2_FAIL_NATIVE_KEY;
+        }
+        xts_handle = (uint32_t)IDX_TO_HANDLE(fake_xts);
+        cmac_handle = (uint32_t)IDX_TO_HANDLE(fake_cmac);
+    }
     if(!retain_current_fpkg_plaintext_key_pair(latch_td))
+    {
+        if(fake_xts >= 0)
+            unregister_fake_key(fake_xts);
+        if(fake_cmac >= 0)
+            unregister_fake_key(fake_cmac);
         return FPKG_P2_FAIL_PAIR;
+    }
 
     const uint16_t native_mode = FPKG_PFS_MODE_NATIVE_ENCRYPTED;
     const struct
@@ -2690,17 +2827,15 @@ static uint64_t fpkg_p2_emulate_verify_image(uint64_t* regs)
         uint64_t fih_read_size;
         uint64_t sblock_read_size;
     } fake_resp = {
-        .ekey = FPKG_PFS_PLAINTEXT_XTS_HANDLE,
-        .skey = FPKG_PFS_PLAINTEXT_CMAC_HANDLE,
+        .ekey = xts_handle,
+        .skey = cmac_handle,
         .fih_read_size = fih_size,
         .sblock_read_size = FPKG_SUPERBLOCK_SIZE,
     };
     _Static_assert(sizeof(fake_resp) == 32,
                    "unexpected verifyImage response layout");
     // no_key_success publishes the upper dword as ekey (XTS) and the lower as skey (CMAC).
-    const uint64_t packed_keys =
-        ((uint64_t)FPKG_PFS_PLAINTEXT_XTS_HANDLE << 32)
-      | FPKG_PFS_PLAINTEXT_CMAC_HANDLE;
+    const uint64_t packed_keys = ((uint64_t)xts_handle << 32) | cmac_handle;
     if(copy_to_kernel(fih, staging->fih, sizeof(staging->fih))
     || copy_to_kernel(sblock, staging->superblock, FPKG_SUPERBLOCK_SIZE)
     || fpkg_p2_zero_kernel(sblock + FPKG_SUPERBLOCK_SIZE,
@@ -2709,8 +2844,18 @@ static uint64_t fpkg_p2_emulate_verify_image(uint64_t* regs)
     || copy_to_kernel(frame + FPKG_P2_RESPONSE, &fake_resp, sizeof(fake_resp))
     || copy_u64_to_kernel(frame + FPKG_P2_PACKED_KEYS, packed_keys))
     {
+        if(fake_xts >= 0)
+            unregister_fake_key(fake_xts);
+        if(fake_cmac >= 0)
+            unregister_fake_key(fake_cmac);
         (void)rollback_current_fpkg_plaintext_key_pair(latch_td);
         return FPKG_P2_FAIL_COPY;
+    }
+    if(fake_xts >= 0)
+    {
+        record_current_fpkg_fake_pair(latch_td, xts_handle, cmac_handle);
+        KLOGK(KLOGK_URGENT, "P2 verify native handles=0x%x/0x%x",
+              xts_handle, cmac_handle);
     }
     release_fpkg_plaintext_staging(latch_td);
     // The stock tail from here unlocks SblPfs:sx, stores the handles, bswaps r15 and writes *r9 = fih_read_size.
@@ -2743,9 +2888,15 @@ static uint64_t fpkg_p2_emulate_key_index(uint64_t* regs, int cmac)
     || copy_u32_from_kernel(&handle, pfs + (cmac ? FPKG_P2_IDX_PFS_CMAC_HANDLE
                                                  : FPKG_P2_IDX_PFS_XTS_HANDLE)))
         return FPKG_P2_IDX_FAIL_CALLER;
-    if(handle != (cmac ? FPKG_PFS_PLAINTEXT_CMAC_HANDLE
-                       : FPKG_PFS_PLAINTEXT_XTS_HANDLE))
-        return FPKG_P2_IDX_FAIL_HANDLE;
+    const uint32_t expected_handle = cmac ? FPKG_PFS_PLAINTEXT_CMAC_HANDLE
+                                          : FPKG_PFS_PLAINTEXT_XTS_HANDLE;
+    if(handle != expected_handle)
+    {
+        uint8_t key[32];
+        int key_idx = HANDLE_TO_IDX(handle);
+        if(key_idx < 0 || !get_fake_key(key_idx, key))
+            return FPKG_P2_IDX_FAIL_HANDLE;
+    }
     // A native success means A53 bound the handle to a real allocated index; overwriting it would leak that index.
     if(!(uint32_t)regs[RAX])
         return FPKG_P2_IDX_FAIL_NATIVE_OK;
@@ -2768,17 +2919,46 @@ static uint64_t fpkg_p2_emulate_key_index(uint64_t* regs, int cmac)
  * reloads r12, skips the handle free, unlocks SblPfs:sx, checks the canary and
  * returns ebx, so nothing between the lock and the resume needs undoing.
  */
+static int fpkg_p2_pair_synthetic_or_fake(uint32_t xts_handle,
+                                          uint32_t cmac_handle)
+{
+    if(xts_handle == FPKG_PFS_PLAINTEXT_XTS_HANDLE
+    && cmac_handle == FPKG_PFS_PLAINTEXT_CMAC_HANDLE)
+        return 1;
+    int xts_key = HANDLE_TO_IDX(xts_handle);
+    int cmac_key = HANDLE_TO_IDX(cmac_handle);
+    return xts_key >= 0 && cmac_key >= 0 && xts_key != cmac_key;
+}
+
 static uint64_t fpkg_p2_emulate_clear_key(uint64_t* regs,
                                           struct kstuff_fpkg_scope* scope,
                                           uint64_t td)
 {
-    // Only the synthetic pair misses the key tree; any real pair is ClearKey's to handle.
-    if(regs[R14] != FPKG_PFS_PLAINTEXT_XTS_HANDLE
-    || regs[R15] != FPKG_PFS_PLAINTEXT_CMAC_HANDLE)
+    // Only kstuff's synthetic/plaintext or fake-key pairs miss the mountkey tree; any real pair is ClearKey's to handle.
+    const uint32_t xts_handle = (uint32_t)regs[R14];
+    const uint32_t cmac_handle = (uint32_t)regs[R15];
+    if(!fpkg_p2_pair_synthetic_or_fake(xts_handle, cmac_handle))
     {
         __atomic_fetch_add(&shared_area.p2_clear.stock, 1, __ATOMIC_RELAXED);
         KLOGK(KLOGK_ROUTINE, "P2 clear stock td=%lx", td);
         return 0;
+    }
+    const int is_plaintext = xts_handle == FPKG_PFS_PLAINTEXT_XTS_HANDLE
+                          && cmac_handle == FPKG_PFS_PLAINTEXT_CMAC_HANDLE;
+    if(!is_plaintext)
+    {
+        uint8_t xts_key[32], cmac_key[32];
+        int xts_key_idx = HANDLE_TO_IDX(xts_handle);
+        int cmac_key_idx = HANDLE_TO_IDX(cmac_handle);
+        if(xts_key_idx < 0 || cmac_key_idx < 0
+        || xts_key_idx == cmac_key_idx
+        || !get_fake_key(xts_key_idx, xts_key)
+        || !get_fake_key(cmac_key_idx, cmac_key))
+        {
+            __atomic_fetch_add(&shared_area.p2_clear.stock, 1, __ATOMIC_RELAXED);
+            KLOGK(KLOGK_ROUTINE, "P2 clear stock handle td=%lx", td);
+            return 0;
+        }
     }
     const struct fpkg_firmware_profile* abi = get_fpkg_profile();
     uint64_t handle;
@@ -2787,7 +2967,12 @@ static uint64_t fpkg_p2_emulate_clear_key(uint64_t* regs,
     || handle != UINT64_MAX)
         return FPKG_P2_FAIL_CLEAR_FRAME;
     uint64_t failure = 0;
-    // FD/FC are never in the tree, so -2 would fail the unmount forever even after the count was lost (e.g. kstuff reloaded).
+    if(!is_plaintext)
+    {
+        unregister_fake_handle(xts_handle);
+        unregister_fake_handle(cmac_handle);
+    }
+    // FD/FC (and fake handles) are never in the tree, so -2 would fail the unmount forever even after the count was lost (e.g. kstuff reloaded).
     if(release_fpkg_plaintext_key_pair(NULL, NULL))
         forget_current_fpkg_plaintext_key_pair();
     else
