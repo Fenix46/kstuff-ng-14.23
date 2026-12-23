@@ -6,6 +6,7 @@
 #include "shared_area.h"
 #include "utils.h"
 #include "fpu.h"
+#include "sha3.h"
 
 #include "BearSSL/inc/bearssl.h"
 #include <isa-l_crypto/aes_keyexp.h>
@@ -155,6 +156,67 @@ int pfs_derive_fake_keys(const uint8_t* p_eekpfs, const uint8_t* crypt_seed, uin
     if(pfs_gen_key(1, crypt_seed, &inner_seed, &outer_seed, ek))
         goto exit;
     if(pfs_gen_key(2, crypt_seed, &inner_seed, &outer_seed, sk))
+        goto exit;
+    ans = 1;
+exit:
+    uelf_fpu_exit();
+    if(ans)
+        METRIC_INC(pfs_derive_successes);
+    else
+        METRIC_INC(pfs_derive_failures);
+    return ans;
+}
+
+static int hmac_sha256_parts(const uint8_t key[32],
+                             const uint8_t* part1, size_t size1,
+                             const uint8_t* part2, size_t size2,
+                             uint8_t out[32])
+{
+    struct uelf_sha256_context inner, outer;
+    if(hmac_sha256_seed(&inner, &outer, key))
+        return -1;
+    if((size1 && uelf_sha256_update(&inner, part1, size1))
+    || (size2 && uelf_sha256_update(&inner, part2, size2)))
+        return -1;
+    return hmac_sha256_finalize(&outer, &inner, out);
+}
+
+int pfs_derive_native_keys(const uint8_t content_id[48], const uint8_t seed[16],
+                           uint8_t ek[32], uint8_t sk[32])
+{
+    static const uint8_t passcode[32] = {
+        '0', '0', '0', '0', '0', '0', '0', '0',
+        '0', '0', '0', '0', '0', '0', '0', '0',
+        '0', '0', '0', '0', '0', '0', '0', '0',
+        '0', '0', '0', '0', '0', '0', '0', '0',
+    };
+    METRIC_INC(pfs_derive_calls);
+    if(uelf_fpu_enter())
+    {
+        METRIC_INC(pfs_derive_failures);
+        return 0;
+    }
+    int ans = 0;
+    uint8_t index_be[4] = {0, 0, 0, 1};
+    uint8_t index_hash[32], content_hash[32], ladder[96];
+    uint8_t ekpfs[32], base[32], message[20];
+    sha3_256(index_be, sizeof(index_be), index_hash);
+    sha3_256(content_id, 48, content_hash);
+    memcpy(ladder, index_hash, sizeof(index_hash));
+    memcpy(ladder + 32, content_hash, sizeof(content_hash));
+    memcpy(ladder + 64, passcode, sizeof(passcode));
+    sha3_256(ladder, sizeof(ladder), ekpfs);
+    /* PS5 debug image key schedule ("newCrypt"): base = HMAC(ekpfs, seed). */
+    if(hmac_sha256_parts(ekpfs, seed, 16, NULL, 0, base))
+        goto exit;
+    uint32_t index = 1;
+    memcpy(message, &index, sizeof(index));
+    memcpy(message + 4, seed, 16);
+    if(hmac_sha256_parts(base, message, sizeof(message), NULL, 0, ek))
+        goto exit;
+    index = 2;
+    memcpy(message, &index, sizeof(index));
+    if(hmac_sha256_parts(base, message, sizeof(message), NULL, 0, sk))
         goto exit;
     ans = 1;
 exit:

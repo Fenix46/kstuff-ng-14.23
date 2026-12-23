@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.0-a78bfa?style=for-the-badge&labelColor=171b2b" alt="ElKerninoStuff 0.1.0">
+  <img src="https://img.shields.io/badge/version-0.1.1-a78bfa?style=for-the-badge&labelColor=171b2b" alt="ElKerninoStuff 0.1.1">
   <a href="#compatibility"><img src="https://img.shields.io/badge/PS5-14.23_no--TF-67e8f9?style=for-the-badge&labelColor=171b2b" alt="PS5 firmware 14.23 no-TF - see compatibility"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-c4b5fd?style=for-the-badge&labelColor=171b2b" alt="GPL-3.0 license"></a>
 </p>
@@ -23,7 +23,7 @@
 
 ---
 
-**ElKerninoStuff 0.1.0** is a community continuation and rebrand of **[kstuff-ng](https://github.com/EchoStretch/kstuff-ng)**, built on **[sleirsgoevy's original kstuff](https://github.com/sleirsgoevy/ps4jb-payloads/tree/bd-jb)** in the `bd-jb` branch of `ps4jb-payloads`. The project keeps the FPKG/FSELF kernel and shell patch architecture of its historical kstuff-ng creators and maintainers while continuing development in this branch.
+**ElKerninoStuff 0.1.1** is a community continuation and rebrand of **[kstuff-ng](https://github.com/EchoStretch/kstuff-ng)**, built on **[sleirsgoevy's original kstuff](https://github.com/sleirsgoevy/ps4jb-payloads/tree/bd-jb)** in the `bd-jb` branch of `ps4jb-payloads`. The project keeps the FPKG/FSELF kernel and shell patch architecture of its historical kstuff-ng creators and maintainers while continuing development in this branch.
 
 ## What it does
 
@@ -74,7 +74,7 @@ Compare the calculated hash with the first field in the accompanying `kstuff.elf
 
 ## Compatibility
 
-**ElKerninoStuff 0.1.0** is the 14.23 no-TF continuation of kstuff-ng. On retail PS5 14.23 it deploys the alias-L2/DMA A53 bootstrap, the no-TF FPKG P2 hooks, and the no-TF FSELF P3 hooks. FPKG installation and a Minecraft `PPSA17221` 01.059.000 launch have been verified on retail hardware; other titles and older firmware paths inherit their upstream kstuff-ng status.
+**ElKerninoStuff 0.1.1** is the 14.23 no-TF continuation of kstuff-ng. On retail PS5 14.23 it deploys the alias-L2/DMA A53 bootstrap, the no-TF FPKG P2 hooks, and the no-TF FSELF P3 hooks. FPKG installation and a Minecraft `PPSA17221` 01.059.000 launch have been verified on retail hardware; other titles and older firmware paths inherit their upstream kstuff-ng status.
 
 | Scope | Status |
 | :--- | :--- |
@@ -137,7 +137,7 @@ See the upstream [release history](https://github.com/EchoStretch/kstuff-ng/rele
 
 ## Building from source
 
-The repository's [build workflow](.github/workflows/build.yml) is the reference build recipe. It uses **Ubuntu 24.04**, the **PS5 Payload SDK**, **SQLite 3.46.1 compiled for PS5**, and the pinned crypto submodules.
+The repository's [build workflow](.github/workflows/build.yml) is the reference build recipe. It uses **Ubuntu 24.04**, a pinned **PS5 Payload SDK master** commit, **SQLite 3.46.1 compiled for PS5**, and the pinned crypto submodules. SDK release v0.50 predates firmware 14.23 (`crt/kernel.c` only goes up to 14.22), so the workflow builds a master commit that includes `case 0x14230000`; `make` also patches an old SDK-v0.50-linked `kstuff.elf` post-link so local builds with that release still initialize on 14.23.
 
 ### Prepare the toolchain
 
@@ -149,7 +149,7 @@ sudo apt-get install -y --no-install-recommends \
   build-essential binutils clang-18 lld-18 llvm-18 nasm yasm unzip
 ```
 
-Download and extract `ps5-payload-sdk.zip` from the [PS5 Payload SDK releases](https://github.com/ps5-payload-dev/sdk/releases). Set `PS5_PAYLOAD_SDK` to the extracted SDK directory. Follow the workflow's **Build SQLite 3.46.1 for PS5** step to install `sqlite3.h` and the PS5 `libsqlite3.a` into that SDK before building.
+Build the `ps5-payload-sdk` from source (`master` commit `dfcd88c` or newer, which contains the 14.23 CRT offsets) and point `PS5_PAYLOAD_SDK` at the installed directory. An older SDK release (v0.50) is also accepted because `make` patches the CRT firmware switch after linking. Follow the workflow's **Build SQLite 3.46.1 for PS5** step to install `sqlite3.h` and the PS5 `libsqlite3.a` into that SDK before building.
 
 ### Clone and build
 
@@ -207,7 +207,7 @@ For [bug reports](https://github.com/EchoStretch/kstuff-ng/issues), include the 
 
 ## Credits
 
-**ElKerninoStuff 0.1.0** is a community continuation and rebrand of **kstuff-ng**, itself built on sleirsgoevy's original kstuff.
+**ElKerninoStuff 0.1.1** is a community continuation and rebrand of **kstuff-ng**, itself built on sleirsgoevy's original kstuff.
 
 **Historical kstuff-ng creators and maintainers** — the people who built and maintained the project ElKerninoStuff is based on:
 
@@ -219,7 +219,7 @@ For [bug reports](https://github.com/EchoStretch/kstuff-ng/issues), include the 
 
 Additional thanks to **[zecoxao](https://github.com/zecoxao)**, **[flatz](https://github.com/flatz)**, **[idlesauce](https://github.com/idlesauce)**, **[buzzer-re](https://github.com/buzzer-re)**, **[Al-Azif](https://github.com/Al-Azif)**, and everyone who contributed code, testing, and fixes to the historical project.
 
-**ElKerninoStuff 0.1.0 maintainers:** **[Fenix46](https://github.com/Fenix46)** and **BreadJS**.
+**ElKerninoStuff 0.1.1 maintainers:** **[Fenix46](https://github.com/Fenix46)** and **BreadJS**.
 
 Related work: [kstuff-lite](https://github.com/EchoStretch/kstuff-lite). Crypto dependencies: [BearSSL](https://www.bearssl.org/) and [Intel ISA-L Crypto](https://github.com/intel/isa-l_crypto).
 

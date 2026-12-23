@@ -342,6 +342,9 @@ struct kstuff_fpkg_plaintext_latch
 {
     uint64_t td;
     uint64_t state;
+    /* Native debug FPKG fake-key handles created for this mount (0 = none), so a failed mount or ClearKey can release them. */
+    uint64_t fake_xts_handle;
+    uint64_t fake_cmac_handle;
 };
 
 struct kstuff_fpkg_scope
@@ -370,6 +373,8 @@ struct kstuff_fpkg_plaintext_staging
     uint64_t reserved;
     uint8_t fih[0x1000];
     uint8_t superblock[0x5a0];
+    /* Embedded CNT header: content id at +0x40 is needed for native debug FPKG key derivation. */
+    uint8_t cnt_header[0x100];
 };
 
 struct kstuff_metrics
@@ -831,8 +836,8 @@ _Static_assert(sizeof(struct kstuff_snapshot) == 6192, "unexpected snapshot size
 #define KSTUFF_KLOGK_SIZE 0
 #endif
 #if KSTUFF_OBS
-_Static_assert(sizeof(struct shared_area_layout) == 14080 + KSTUFF_GP_PROBE_SIZE + KSTUFF_FSELF_P3_SIZE + KSTUFF_KLOGK_SIZE, "unexpected shared_area size");
+_Static_assert(sizeof(struct shared_area_layout) == 14464 + KSTUFF_GP_PROBE_SIZE + KSTUFF_FSELF_P3_SIZE + KSTUFF_KLOGK_SIZE, "unexpected shared_area size");
 #else
-_Static_assert(sizeof(struct shared_area_layout) == 7912 + KSTUFF_GP_PROBE_SIZE + KSTUFF_FSELF_P3_SIZE + KSTUFF_KLOGK_SIZE, "unexpected non-OBS shared_area size");
+_Static_assert(sizeof(struct shared_area_layout) == 8296 + KSTUFF_GP_PROBE_SIZE + KSTUFF_FSELF_P3_SIZE + KSTUFF_KLOGK_SIZE, "unexpected non-OBS shared_area size");
 #endif
 _Static_assert(sizeof(struct shared_area_layout) <= SHARED_AREA_SIZE, "shared_area must fit in configured mapping");

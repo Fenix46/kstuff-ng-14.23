@@ -2693,14 +2693,11 @@ int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
     copyin(offsets.sysentvec + 14, &(const uint16_t[1]){0xdeb7}, 2); //native sysentvec
     copyin(offsets.sysentvec_ps4 + 14, &(const uint16_t[1]){0xdeb7}, 2); //ps4 sysentvec
 #endif
-#if KSTUFF_KELF_NO_TF
-    // The crypt #GP handlers clear CR0.TS through the single-step CR0 chain, so leave crypto unhooked.
-    klog_printf("kstuff-ng: DIAG H15 crypt poisoning skipped (no-TF)\n"); usleep(120000);
-#else
+    // Crypt singleton poisoning routes fake-key XTS/HMAC requests to the UELF
+    // #GP handler; the no-TF CR0 chain lets it enter FPU state to emulate them.
     copyin(offsets.crypt_singleton_array + 11*8 + 2*8 + 6, &(const uint16_t[1]){0xdeb7}, 2); //crypt xts
     copyin(offsets.crypt_singleton_array + 11*8 + 9*8 + 6, &(const uint16_t[1]){0xdeb7}, 2); //crypt hmac
     klog_printf("kstuff-ng: DIAG H15 crypt singletons poisoned (#GP hooks live)\n"); usleep(120000);
-#endif
 
     // Restore the regular SIGTRAP handler after r0gdb tracing.
     struct sigaction sa;
@@ -2913,7 +2910,7 @@ int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
     }
 #endif
 #endif
-    notify("Welcome To ElKerninoStuff 0.1.0\nPlayStation 5 FW: %x.%02x (%s)\nHistorical kstuff-ng creators & maintainers: EchoStretch, Drakmor, Pharaoh2k, ArkSama, Fuuko\nMaintained by Fenix46 and BreadJS",
+    notify("Welcome To ElKerninoStuff 0.1.1\nPlayStation 5 FW: %x.%02x (%s)\nHistorical kstuff-ng creators & maintainers: EchoStretch, Drakmor, Pharaoh2k, ArkSama, Fuuko\nMaintained by Fenix46 and BreadJS",
            (unsigned int)(fwver >> 8), (unsigned int)(fwver & 0xFF), console_type);
     return 0;
 }
