@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make SDK-linked ELF payloads accept PS5 firmware 14.00-14.10-14.20-14.22-14.23.
+"""Make SDK-linked ELF payloads accept PS5 firmware 14.00-14.10-14.20-14.22-14.23-14.40-14.42.
 
 SDK releases up to v0.50 (2026-11-19) know firmwares up to 14.22 and compile
 the tail of the CRT firmware switch as:
@@ -11,11 +11,11 @@ the tail of the CRT firmware switch as:
 On a 14.23 console __kernel_init() falls into the default arm (-ENOSYS) and
 the payload dies before main().  Rewriting 0x14220000 to 0x14230000 would drop
 14.22, so replace the 14.20/14.22 tail with a masked check that keeps 14.20,
-14.22 and 14.23 on the common path:
+14.22, 14.23, 14.40 and 14.42 on the common path:
 
     mov eax, ebx
-    and eax, 0xfffcffff
-    cmp eax, 0x14200000
+    and eax, 0xff9cffff
+    cmp eax, 0x14000000
     je common
     jmp unsupported
 
@@ -34,36 +34,40 @@ from pathlib import Path
 
 # cmp ebx, 0x14200000; je rel32  (SDK v0.50 firmware switch tail)
 CMP_1420_JE = bytes.fromhex("81fb000020140f84")
-# Already converted tail signature (mov eax,ebx; and eax,0xfffcffff; cmp eax,0x14200000)
-NEW_SIG = bytes.fromhex("89d825fffffcff3d00002014")
+# Already converted tail signature (mov eax,ebx; and eax,0xff9cffff; cmp eax,0x14000000)
+NEW_SIG = bytes.fromhex("89d825ffff9cff3d00000014")
 # Original or old-patched second compare: cmp ebx, 0x14220000 / 0x14230000
 CMP_14XX_PREFIX = bytes.fromhex("81fb0000")
 JE = bytes.fromhex("0f84")
 JMP = 0xE9
 LE32_1423 = bytes.fromhex("00002314")
+LE32_1440 = bytes.fromhex("00004014")
+LE32_1442 = bytes.fromhex("00004214")
 
 
 def _has_native_1423(data: bytes) -> bool:
-    """True when the linked CRT already compares the firmware against 0x14230000."""
-    idx = 0
-    while True:
-        pos = data.find(LE32_1423, idx)
-        if pos < 0:
-            return False
-        # 81 /7 id (cmp r/m32, imm32) or 3d id (cmp eax, imm32), followed by a jcc.
-        is_cmp = ((pos >= 2 and data[pos - 2] == 0x81 and 0xF8 <= data[pos - 1] <= 0xFF)
-                  or (pos >= 1 and data[pos - 1] == 0x3D))
-        if (is_cmp and pos + 6 <= len(data) and data[pos + 4] == 0x0F
-                and data[pos + 5] in (0x84, 0x85)):
-            return True
-        idx = pos + 1
+    """True when the linked CRT already knows 14.23, 14.40 or 14.42."""
+    for le32 in (LE32_1423, LE32_1440, LE32_1442):
+        idx = 0
+        while True:
+            pos = data.find(le32, idx)
+            if pos < 0:
+                break
+            # 81 /7 id (cmp r/m32, imm32) or 3d id (cmp eax, imm32), followed by a jcc.
+            is_cmp = ((pos >= 2 and data[pos - 2] == 0x81 and 0xF8 <= data[pos - 1] <= 0xFF)
+                      or (pos >= 1 and data[pos - 1] == 0x3D))
+            if (is_cmp and pos + 6 <= len(data) and data[pos + 4] == 0x0F
+                    and data[pos + 5] in (0x84, 0x85)):
+                return True
+            idx = pos + 1
+    return False
 
 
 def _encode_mask_tail(start: int, target: int, default: int) -> bytes:
     new = bytearray()
     new += bytes.fromhex("89d8")          # mov eax, ebx
-    new += bytes.fromhex("25fffffcff")    # and eax, 0xfffcffff
-    new += bytes.fromhex("3d00002014")    # cmp eax, 0x14200000
+    new += bytes.fromhex("25ffff9cff")    # and eax, 0xff9cffff
+    new += bytes.fromhex("3d00000014")    # cmp eax, 0x14000000
     je_at = start + len(new)
     new += JE + struct.pack("<i", target - (je_at + 6))
     jmp_at = start + len(new)
@@ -135,11 +139,11 @@ def main(argv: list[str]) -> int:
             rc = 1
             continue
         if patched:
-            print(f"[+] patched {patched} site(s) for 14.00/14.10/14.20/14.22/14.23 in {path}")
+            print(f"[+] patched {patched} site(s) for 14.00/14.10/14.20/14.22/14.23/14.40/14.42 in {path}")
         elif already:
             print(f"[=] already patched ({already} site(s)): {path}")
         else:
-            print(f"[=] native 14.23 firmware switch present: {path}")
+            print(f"[=] native 14.23/14.40/14.42 firmware switch present: {path}")
     return rc
 
 

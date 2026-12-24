@@ -685,6 +685,28 @@ static const struct fpkg_firmware_profile fpkg_firmware_profiles[] = {
      UINT64_C(0xffffffff804655a8), UINT64_C(0xffffffff80581280),
      UINT64_C(0xffffffff807ad6a0), 0x198U, 0x1a0U,
      0x474U, 0x478U},
+    /* 14.40: kernel_1440.elf; shell_site/call/suspend assumed at the verified
+     * 14.40 ShellCore +0x90 shift; event_head moved +0x100 in .data. */
+    {0x1440U, 0x6a0a40U, 0x6a1432U, 0x6a1116U,
+     0x12bU, 0x15bU, FPKG_REG_R13, FPKG_REG_R14,
+     FPKG_REG_R15, FPKG_REG_RBX, 0xaU,
+     FPKG_VERIFY_SUCCESS_PACKED_STACK_150,
+     UINT64_C(0xffffffff80210000), UINT64_C(0xffffffff80ef0000),
+     UINT64_C(0xffffffff83bda878), UINT64_C(0xffffffff80467290),
+     UINT64_C(0xffffffff80467298), UINT64_C(0xffffffff80581680),
+     UINT64_C(0xffffffff807adec0), 0x198U, 0x1a0U,
+     0x474U, 0x478U},
+    /* 14.42: kernel_1442.elf; same A53/MSGBUF profiles and ShellCore layout
+     * as 14.40 (ShadowMountPlus 1.7 uses identical 14.40/14.42 offsets). */
+    {0x1442U, 0x6a0a40U, 0x6a1432U, 0x6a1116U,
+     0x12bU, 0x15bU, FPKG_REG_R13, FPKG_REG_R14,
+     FPKG_REG_R15, FPKG_REG_RBX, 0xaU,
+     FPKG_VERIFY_SUCCESS_PACKED_STACK_150,
+     UINT64_C(0xffffffff80210000), UINT64_C(0xffffffff80ef0000),
+     UINT64_C(0xffffffff83bda878), UINT64_C(0xffffffff80467460),
+     UINT64_C(0xffffffff80467468), UINT64_C(0xffffffff80581680),
+     UINT64_C(0xffffffff807adec0), 0x198U, 0x1a0U,
+     0x474U, 0x478U},
 };
 static const struct fpkg_firmware_profile* fpkg_firmware_profile_for(uint32_t firmware)
 {
