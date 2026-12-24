@@ -704,6 +704,16 @@ int main(void)
                                     if(m > 0)
                                         p3_queue_put(&s_p3_file, stamped,
                                                      (size_t)m < sizeof(stamped) ? (size_t)m : sizeof(stamped) - 1);
+#if KSTUFF_DIAG_RETAIL_PROBE
+                                    if(strstr(klogk_line, "DIAGSV")
+                                    || strstr(klogk_line, "DIAGNM")
+                                    || strstr(klogk_line, "fpkg trace")
+                                    || strstr(klogk_line, "P2 gp sbl")
+                                    || strstr(klogk_line, "P2 gp kms")
+                                    || strstr(klogk_line, "P2 verify")
+                                    || strstr(klogk_line, "P2 idx"))
+                                        p3_relay("kstuff-ng: %s\n", klogk_line);
+#endif
                                 }
                                 klogk_line_len = 0;
                             }

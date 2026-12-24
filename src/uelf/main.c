@@ -16,6 +16,7 @@
 #include "npdrm.h"
 #include "shared_area.h"
 #include "fpkg_resume_worker.h"
+#include "klogk.h"
 
 int have_error_code;
 int intno;
@@ -34,6 +35,7 @@ extern char int3_handler[];
 extern char int13_handler[];
 #ifndef FREEBSD
 extern char sceSblServiceMailbox[];
+extern char sceSblServiceCryptAsync[];
 extern char sceSblServiceCryptAsync_deref_singleton[];
 extern char sceSblAuthMgrSmIsLoadable2[];
 extern char loadSelfSegment_watchpoint[];
@@ -292,18 +294,32 @@ static int try_handle_gp_probe(uint64_t* regs)
     if(try_handle_fself_p3_gp(regs))
         return 1;
 #endif
+#if KSTUFF_FPKG_P2
+    // The one-shot cleanup-mutex plant must win over any stale kms/lock tag left in r13/rcx.
+    for(int i = 0; i <= R15; i++)
+        if(regs[i] == KSTUFF_CLEANUP_MTX_POISON)
+            return fpkg_p2_handle_cleanup_gp(regs, i);
+#endif
     int reg = -1;
+#if KSTUFF_FPKG_P2
+    // Match P3's owner-read order: sx_xlock faults on the owner in r13 (spin) or rcx (sleepq lock),
+    // so prefer those registers regardless of which P2 tag they hold.
+    if(regs[R13] == KSTUFF_GP_PROBE_POISON
+    || regs[R13] == KSTUFF_IDX_LOCK_POISON || regs[R13] == KSTUFF_IDX_LOCK_HELD)
+        reg = R13;
+    else if(regs[RCX] == KSTUFF_GP_PROBE_POISON
+         || regs[RCX] == KSTUFF_IDX_LOCK_POISON || regs[RCX] == KSTUFF_IDX_LOCK_HELD)
+        reg = RCX;
+    else
+#endif
     for(int i = 0; i <= R15; i++)
         if(regs[i] == KSTUFF_GP_PROBE_POISON
 #if KSTUFF_FPKG_P2
         || regs[i] == KSTUFF_IDX_LOCK_POISON || regs[i] == KSTUFF_IDX_LOCK_HELD
-        || regs[i] == KSTUFF_CLEANUP_MTX_POISON
 #endif
         )
             reg = i;
 #if KSTUFF_FPKG_P2
-    if(reg >= 0 && regs[reg] == KSTUFF_CLEANUP_MTX_POISON)
-        return fpkg_p2_handle_cleanup_gp(regs, reg);
     if(reg >= 0 && regs[reg] != KSTUFF_GP_PROBE_POISON)
         return fpkg_p2_handle_idx_lock_gp(regs, reg);
 #endif
@@ -386,6 +402,22 @@ static inline int handle_kernel_trap_fast(uint64_t* regs, uint64_t rip)
             observe_current_syscall_trap();
             observe_current_syscall_emulated();
             return 1;
+        }
+    }
+    if((regs[RAX] >> 48) == 0xdeb7)
+    {
+        const int64_t delta = (int64_t)(rip - (uint64_t)sceSblServiceCryptAsync);
+        if(delta > -0x2000 && delta < 0x2000)
+        {
+            static uint16_t diag_count;
+            if(diag_count < 8)
+            {
+                diag_count++;
+                KLOGK(KLOGK_URGENT,
+                      "P2 crypt miss rip=%lx base=%lx delta=%lx rax=%lx",
+                      rip, (uint64_t)sceSblServiceCryptAsync,
+                      (uint64_t)delta, regs[RAX]);
+            }
         }
     }
     return handle_generic_decrypt_trap(regs);

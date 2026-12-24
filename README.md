@@ -99,8 +99,10 @@ KELF/UELF path. On this branch it is the default, so a plain `make -j"$(nproc)"`
 - `KSTUFF_KELF_NO_TF=1` builds the KELF trap/CR0 path using `savectx`/`resumectx`
   and ret-terminated gadgets instead of TF single-step.
 - `FPKG_FW_14_PLUS=1` enables the 14.10/14.20/14.22/14.23 FPKG policy/profile tables.
-- `KSTUFF_FPKG_P2=1` enables the no-TF FPKG `verifyImage` path via `SblPfs:sx`
-  lock-owner poisoning and return hijack; it requires `KSTUFF_KELF_NO_TF=1`.
+- `KSTUFF_FPKG_P2=1` enables the no-TF FPKG paths via `SblPfs:sx`
+  lock-owner poisoning and return hijack: `verifyImage` (PS5 PPR
+  plaintext/native debug) and `verifySuperBlock` (PS4/GamePkg fake PKG with
+  stock ClearKey return hook on unmount); it requires `KSTUFF_KELF_NO_TF=1`.
 - `KSTUFF_FSELF_P3=1` enables no-TF FSELF (fake-signed executables) via `auth sm sx`
   lock-owner poisoning; `KSTUFF_FSELF_P3_NOXO=1` keeps fake-signed modules off the
   execute-only load path.

@@ -5,8 +5,11 @@
 #include "fself.h"
 #include "fpkg.h"
 #include "npdrm.h"
+#include "klogk.h"
 
 extern char sceSblServiceMailbox[];
+
+static uint64_t s_diag_unhandled_lr;
 
 int try_handle_mailbox_trap(uint64_t* regs)
 {
@@ -38,6 +41,11 @@ int try_handle_mailbox_trap(uint64_t* regs)
             return 1;
         }
         METRIC_INC(mailbox_unhandled);
+        if(lr != s_diag_unhandled_lr)
+        {
+            s_diag_unhandled_lr = lr;
+            KLOGK(KLOGK_URGENT, "DIAGM unhandled lr=%lx rdx=%lx", lr, regs[RDX]);
+        }
     }
     else
         return 0;

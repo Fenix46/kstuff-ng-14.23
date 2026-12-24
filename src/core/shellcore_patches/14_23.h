@@ -19,6 +19,14 @@ static struct shellcore_patch shellcore_patches_1423_retail[] = {
 
     {0x81F650, "\xc3", 1}, // callback to sceRifManagerRegisterActivationCallback
 
+    // SetEndTime(download_ctx, entitlement): when the entitlement carries an
+    // end date (+0x7e), it converts that SceRtcDateTime with sceRtcGetTick and
+    // returns SCE_RIFMGR_ERROR_EXPIRED (0x80e9000f) if endTick < currentTick.
+    // FPKG titles with a stale PSN RIF (e.g. PPSA38500) hit this in
+    // MountDownloadData. Return the same success/no-time-limit result as the
+    // code's own !has_end_time branch and clear the remaining-time field.
+    {0x80E350, "\x48\xc7\x87\x00\x13\x01\x00\x00\x00\x00\x00\x31\xc0\xc3", 14},
+
     {0x1841630, "\x31\xc0\xc3", 3}, // VR
     {0x1845B60, "\x31\xc0\xc3", 3}, // VR2 Update bypass
     {0x6995BA, "\x66\x90", 2}, // force getSceSysDirPath to take isDebuggerOrAppHomeLaunchedApp=1 path, by ArkSama
