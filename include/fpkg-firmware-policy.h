@@ -1,17 +1,9 @@
 #ifndef KSTUFF_FPKG_FIRMWARE_POLICY_H
 #define KSTUFF_FPKG_FIRMWARE_POLICY_H
 
-/* Standard builds stop at 13.60; the optional 14.x build stops at 14.42.
- * 14.22-14.42 use the alias-L2/DMA bootstrap; the far-write aperture is
- * only used through 14.10 (14.20 measured the same closed aperture). */
-#ifndef FPKG_ENABLE_FW_14_PLUS
-#define FPKG_ENABLE_FW_14_PLUS 0
-#endif
-
-#if FPKG_ENABLE_FW_14_PLUS
+/* This branch targets PS5 firmware 14.00 through 14.42. All supported
+ * 14.xx profiles use the alias-L2/DMA A53 bootstrap; the old WRITE_MEMORY
+ * and far-write apertures are no longer needed. */
 #define KSTUFF_FPKG_MAX_FIRMWARE 0x1442U
-#else
-#define KSTUFF_FPKG_MAX_FIRMWARE 0x1360U
-#endif
 
 #endif

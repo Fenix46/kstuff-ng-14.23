@@ -12,7 +12,6 @@ CFLAGS += -Wall -Werror -Os -g0
 CFLAGS += -MMD -MP
 # clang 23 treats the volatile-zero string offset idiom as an error under -Werror.
 CFLAGS += -Wno-string-plus-int
-FPKG_FW_14_PLUS ?= 1
 FPKG_RESUME_TIMEOUT_US ?= 60000000
 KSTUFF_OBS ?= 0
 KSTUFF_RIK_PROBE ?= 0
@@ -55,7 +54,7 @@ $(error KSTUFF_KLOGK requires KSTUFF_KELF_NO_TF=1)
 endif
 endif
 KSTUFF_FSELF_P3_NOXO ?= 1
-CPPFLAGS += -Iinclude -Isrc/core -Isrc/uelf -Isrc/ldr -Isrc/fpkg -DKSTUFF_OBS=$(KSTUFF_OBS) -DFPKG_ENABLE_FW_14_PLUS=$(FPKG_FW_14_PLUS) -DFPKG_RESUME_TIMEOUT_US=$(FPKG_RESUME_TIMEOUT_US) -DKSTUFF_RIK_PROBE=$(KSTUFF_RIK_PROBE) -DKSTUFF_KELF_NO_TF=$(KSTUFF_KELF_NO_TF) -DKSTUFF_FPKG_P2=$(KSTUFF_FPKG_P2) -DKSTUFF_FSELF_P3=$(KSTUFF_FSELF_P3) -DKSTUFF_FSELF_P3_DENY=$(KSTUFF_FSELF_P3_DENY) -DKSTUFF_FSELF_P3_NOXO=$(KSTUFF_FSELF_P3_NOXO) -DKSTUFF_KLOGK=$(KSTUFF_KLOGK) -DKSTUFF_DIAG_SKIP_SHELLCORE=$(KSTUFF_DIAG_SKIP_SHELLCORE) -DKSTUFF_DIAG_TEXTDUMP=$(KSTUFF_DIAG_TEXTDUMP) -DKSTUFF_DIAG_MARKERS=$(KSTUFF_DIAG_MARKERS) -DKSTUFF_DIAG_RETAIL_PROBE=$(KSTUFF_DIAG_RETAIL_PROBE)
+CPPFLAGS += -Iinclude -Isrc/core -Isrc/uelf -Isrc/ldr -Isrc/fpkg -DKSTUFF_OBS=$(KSTUFF_OBS) -DFPKG_RESUME_TIMEOUT_US=$(FPKG_RESUME_TIMEOUT_US) -DKSTUFF_RIK_PROBE=$(KSTUFF_RIK_PROBE) -DKSTUFF_KELF_NO_TF=$(KSTUFF_KELF_NO_TF) -DKSTUFF_FPKG_P2=$(KSTUFF_FPKG_P2) -DKSTUFF_FSELF_P3=$(KSTUFF_FSELF_P3) -DKSTUFF_FSELF_P3_DENY=$(KSTUFF_FSELF_P3_DENY) -DKSTUFF_FSELF_P3_NOXO=$(KSTUFF_FSELF_P3_NOXO) -DKSTUFF_KLOGK=$(KSTUFF_KLOGK) -DKSTUFF_DIAG_SKIP_SHELLCORE=$(KSTUFF_DIAG_SKIP_SHELLCORE) -DKSTUFF_DIAG_TEXTDUMP=$(KSTUFF_DIAG_TEXTDUMP) -DKSTUFF_DIAG_MARKERS=$(KSTUFF_DIAG_MARKERS) -DKSTUFF_DIAG_RETAIL_PROBE=$(KSTUFF_DIAG_RETAIL_PROBE)
 ifneq ($(KSTUFF_DIAG_STDOUT),0)
 CPPFLAGS += -Dklog_printf=diag_klog_printf
 else
@@ -74,11 +73,6 @@ ifneq ($(KSTUFF_OBS),1)
 $(error KSTUFF_OBS must be 0 or 1)
 endif
 endif
-ifneq ($(FPKG_FW_14_PLUS),0)
-ifneq ($(FPKG_FW_14_PLUS),1)
-$(error FPKG_FW_14_PLUS must be 0 or 1)
-endif
-endif
 
 BUILD_CONFIG := .build-config
 
@@ -87,8 +81,8 @@ FORCE:
 
 $(BUILD_CONFIG): FORCE
 	@set -e; tmp=$$(mktemp "$@.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
-	printf 'KSTUFF_OBS=%s\nFPKG_FW_14_PLUS=%s\nFPKG_RESUME_TIMEOUT_US=%s\nCFLAGS=%s\nCPPFLAGS=%s\nUELF_OPT=%s\nUELF_ARCH=%s\n' \
-		"$(KSTUFF_OBS)" "$(FPKG_FW_14_PLUS)" "$(FPKG_RESUME_TIMEOUT_US)" "$(CFLAGS)" "$(CPPFLAGS)" "$(UELF_OPT)" "$(UELF_ARCH)" > "$$tmp"; \
+	printf 'KSTUFF_OBS=%s\nFPKG_RESUME_TIMEOUT_US=%s\nCFLAGS=%s\nCPPFLAGS=%s\nUELF_OPT=%s\nUELF_ARCH=%s\n' \
+		"$(KSTUFF_OBS)" "$(FPKG_RESUME_TIMEOUT_US)" "$(CFLAGS)" "$(CPPFLAGS)" "$(UELF_OPT)" "$(UELF_ARCH)" > "$$tmp"; \
 	if ! cmp -s "$$tmp" "$@"; then mv -f "$$tmp" "$@"; fi
  
 SRC := $(shell find src -name '*.c' -not -path 'src/uelf/*')
@@ -99,10 +93,6 @@ OBJS += src/core/end_shim.o
 FREESTANDING := src/r0run.o src/core/shellcore_hooks/fpkg_mount_blob.o src/core/shellcore_hooks/fpkg_resume_blob.o
 
 FPKG_BUILD := build/fpkg
-FPKG_MSGBUF_IMAGES := $(FPKG_BUILD)/fpkg_bootstrap_worker.bin
-FPKG_EMBED_OBJ := $(FPKG_BUILD)/fpkg_msgbuf_embed.o
-FPKG_WRITE_IMAGES := $(FPKG_BUILD)/fpkg_bootstrap_worker.bin
-FPKG_WRITE_OBJ := $(FPKG_BUILD)/fpkg_write_embed.o
 FPKG_ALIAS_IMAGES := $(FPKG_BUILD)/fpkg_alias_worker.bin
 FPKG_ALIAS_OBJ := $(FPKG_BUILD)/fpkg_alias_embed.o
 
@@ -132,8 +122,8 @@ LDLIBS := -lkernel \
 
 all: kstuff.elf
 
-kstuff.elf: $(OBJS) $(FREESTANDING) $(FPKG_EMBED_OBJ) $(FPKG_WRITE_OBJ) $(FPKG_ALIAS_OBJ) Makefile $(FW_PATCH_SCRIPT)
-	$(CC) -o $@ $(OBJS) $(FREESTANDING) $(FPKG_EMBED_OBJ) $(FPKG_WRITE_OBJ) $(FPKG_ALIAS_OBJ) $(LDLIBS) -Wl,-s
+kstuff.elf: $(OBJS) $(FREESTANDING) $(FPKG_ALIAS_OBJ) Makefile $(FW_PATCH_SCRIPT)
+	$(CC) -o $@ $(OBJS) $(FREESTANDING) $(FPKG_ALIAS_OBJ) $(LDLIBS) -Wl,-s
 	$(PYTHON) $(FW_PATCH_SCRIPT) $@
 
 %.o: %.c $(BUILD_CONFIG)
@@ -173,18 +163,6 @@ src/core/shellcore_hooks/fpkg_resume_blob.o: src/core/shellcore_hooks/fpkg_resum
 
 $(FPKG_BUILD):
 	mkdir -p $@
-
-$(FPKG_EMBED_OBJ): src/fpkg/fpkg_msgbuf_embed.S src/fpkg/fpkg_msgbuf_embed.inc $(FPKG_MSGBUF_IMAGES) $(BUILD_CONFIG) | $(FPKG_BUILD)
-	$(CC) $(CPPFLAGS) -DFPKG_WORKER_OUT=$(FPKG_BUILD) -c $< -o $@
-
-$(FPKG_BUILD)/fpkg_bootstrap_worker.bin: src/fpkg/fpkg_bootstrap_worker.S src/fpkg/fpkg_bootstrap_layout.h | $(FPKG_BUILD)
-	$(FPKG_A53_CC) --target=aarch64-none-elf -Isrc/fpkg -x assembler-with-cpp -c $< -o $(FPKG_BUILD)/fpkg_bootstrap_worker.o
-	$(FPKG_A53_LD) --target=aarch64-none-elf -Wl,-e,fpkg_write_blob_start -Wl,-Ttext,0 -nostdlib -o $(FPKG_BUILD)/fpkg_bootstrap_worker.elf $(FPKG_BUILD)/fpkg_bootstrap_worker.o
-	$(FPKG_A53_OBJCOPY) -O binary --only-section=.text $(FPKG_BUILD)/fpkg_bootstrap_worker.elf $@
-	@test $$(wc -c < $@) -eq 912
-
-$(FPKG_WRITE_OBJ): src/fpkg/fpkg_write_embed.S $(FPKG_WRITE_IMAGES) $(BUILD_CONFIG) | $(FPKG_BUILD)
-	$(CC) $(CPPFLAGS) -DFPKG_BUILD_OUT=$(FPKG_BUILD) -c $< -o $@
 
 $(FPKG_ALIAS_OBJ): src/fpkg/fpkg_alias_embed.S $(FPKG_ALIAS_IMAGES) $(BUILD_CONFIG) | $(FPKG_BUILD)
 	$(CC) $(CPPFLAGS) -DFPKG_ALIAS_OUT=$(FPKG_BUILD) -c $< -o $@
@@ -295,7 +273,7 @@ src/uelf/uelf: $(wildcard src/uelf/*.c) $(wildcard src/uelf/*.h) \
 	  $(UELF_OPT) $(UELF_ARCH) -g -Iinclude -iquote $(MODULE) -isystem $(BSD_HDRS) -isystem $(ISA_L)/include \
 	  -nostdinc -nostdlib -mgeneral-regs-only -fno-stack-protector -fPIE -fPIC \
 	  -shared -fvisibility=hidden -ffreestanding src/uelf/crt.o \
-	  -DKSTUFF_OBS=$(KSTUFF_OBS) -DFPKG_ENABLE_FW_14_PLUS=$(FPKG_FW_14_PLUS) -DKSTUFF_KELF_NO_TF=$(KSTUFF_KELF_NO_TF) -DKSTUFF_FPKG_P2=$(KSTUFF_FPKG_P2) -DKSTUFF_FSELF_P3=$(KSTUFF_FSELF_P3) -DKSTUFF_FSELF_P3_DENY=$(KSTUFF_FSELF_P3_DENY) -DKSTUFF_FSELF_P3_NOXO=$(KSTUFF_FSELF_P3_NOXO) -DKSTUFF_KLOGK=$(KSTUFF_KLOGK) -DKSTUFF_DIAG_RETAIL_PROBE=$(KSTUFF_DIAG_RETAIL_PROBE) $(wildcard src/uelf/*.c) \
+	  -DKSTUFF_OBS=$(KSTUFF_OBS) -DKSTUFF_KELF_NO_TF=$(KSTUFF_KELF_NO_TF) -DKSTUFF_FPKG_P2=$(KSTUFF_FPKG_P2) -DKSTUFF_FSELF_P3=$(KSTUFF_FSELF_P3) -DKSTUFF_FSELF_P3_DENY=$(KSTUFF_FSELF_P3_DENY) -DKSTUFF_FSELF_P3_NOXO=$(KSTUFF_FSELF_P3_NOXO) -DKSTUFF_KLOGK=$(KSTUFF_KLOGK) -DKSTUFF_DIAG_RETAIL_PROBE=$(KSTUFF_DIAG_RETAIL_PROBE) $(wildcard src/uelf/*.c) \
 	  $(BEARSSL_LIB) $(ISAL_LIB) \
 	  -o $@ -Wl,-z,max-page-size=4096
 

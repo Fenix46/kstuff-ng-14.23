@@ -79,16 +79,11 @@ Compare the calculated hash with the first field in the accompanying `kstuff.elf
 | Scope | Status |
 | :--- | :--- |
 | **PS5 retail 14.23** | Primary branch target: no-TF KELF/UELF, FPKG P2 and FSELF P3 hooks, alias-L2 A53 bootstrap. |
-| **Upstream kstuff-ng firmware range** | Historical 1.00 to 13.60 support remains in the codebase; see the upstream release notes for per-version details. |
-| **14.xx** | `FPKG_FW_14_PLUS=1` and the no-TF flag set are the default in this branch; includes the 14.10, 14.20, 14.22, 14.23, 14.40 and 14.42 FPKG profiles. |
-| **Console types** | Retail, DevKit, and TestKit paths are present. |
+| **14.xx FPKG** | Supported A53 profiles: **14.00, 14.10, 14.20, 14.22, 14.23, 14.40 and 14.42**, all installed through the alias-L2/DMA bootstrap. The legacy WRITE_MEMORY and MP4 far-write bootstrap paths are no longer present. |
+| **A53 layouts** | 14.00/14.10 verified against `a53_1400.elf` (shared layout); 14.20/14.22/14.23/14.40/14.42 use the 14.23 handler/dispatch placement and re-verify the live dispatch words at install time. |
+| **Console types** | Retail profile paths for the listed 14.xx firmware. |
 
-<details>
-<summary><strong>Developer note: the optional 14.xx build switch</strong></summary>
-
-The Makefile exposes `FPKG_FW_14_PLUS`. It enables the **14.10**, **14.20**, **14.22**, **14.23**, **14.40** and **14.42** FPKG policy/profile tables rather than every 14.xx version. This branch enables it by default; it is not a claim of released or console-tested compatibility. The 14.20-14.42 rows use the 14.23 MSGBUF/A53 handler placement and the alias-L2 bootstrap; the A53 dispatch layout is re-verified at install time, while the primary hardware-verified target remains 14.23. See the [firmware policy](include/fpkg-firmware-policy.h) and [firmware profiles](include/fpkg-firmware-profile.h).
-
-</details>
+The old pre-14.00 FPKG/A53 profiles and the `FPKG_FW_14_PLUS` build switch were removed with the legacy bootstrap backends. See the [firmware policy](include/fpkg-firmware-policy.h) and [firmware profiles](include/fpkg-firmware-profile.h).
 
 ### 14.xx no-TF experimental build
 
@@ -98,7 +93,6 @@ KELF/UELF path. On this branch it is the default, so a plain `make -j"$(nproc)"`
 
 - `KSTUFF_KELF_NO_TF=1` builds the KELF trap/CR0 path using `savectx`/`resumectx`
   and ret-terminated gadgets instead of TF single-step.
-- `FPKG_FW_14_PLUS=1` enables the 14.10/14.20/14.22/14.23/14.40/14.42 FPKG policy/profile tables.
 - `KSTUFF_FPKG_P2=1` enables the no-TF FPKG paths via `SblPfs:sx`
   lock-owner poisoning and return hijack: `verifyImage` (PS5 PPR
   plaintext/native debug) and `verifySuperBlock` (PS4/GamePkg fake PKG with
@@ -112,7 +106,7 @@ To build for firmware that still has working single-step, turn the no-TF set off
 
 ```sh
 make -j"$(nproc)" KSTUFF_KELF_NO_TF=0 KSTUFF_FPKG_P2=0 KSTUFF_FSELF_P3=0 \
-  KSTUFF_FSELF_P3_NOXO=0 FPKG_FW_14_PLUS=0
+  KSTUFF_FSELF_P3_NOXO=0
 ```
 
 Hardware-verified on a retail PS5 on firmware 14.10 with stock `elfldr`
@@ -172,7 +166,6 @@ The output is **`kstuff.elf`** in the repository root. To reproduce a specific p
 | :--- | :--- | :--- |
 | `PS5_PAYLOAD_SDK` | Set to your SDK installation | Selects the PS5 toolchain and target headers/libraries. |
 | `KSTUFF_OBS` | `0` | Set to `1` to compile additional observation counters. |
-| `FPKG_FW_14_PLUS` | `1` | Enables the optional FPKG policy described above. |
 | `KSTUFF_KELF_NO_TF` | `1` | 14.xx no-TF trap path. |
 | `KSTUFF_FPKG_P2` | `1` | No-TF FPKG hooks (needs `KSTUFF_KELF_NO_TF=1`). |
 | `KSTUFF_FSELF_P3` | `1` | No-TF FSELF hooks (needs `KSTUFF_KELF_NO_TF=1`). |

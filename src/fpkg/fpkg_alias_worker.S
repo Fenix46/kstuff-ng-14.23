@@ -1,4 +1,4 @@
-/* ALIAS GATE variant of fpkg_bootstrap_worker.S (offline experiment).
+/* Alias-L2 bootstrap worker for 14.00-14.42 (replaces legacy far-write worker).
  * Invoked through a race-rewritten dispatch entry (type 0x28) whose handler
  * points at the worker mapped executable from the DMA buffer; the DECI plan
  * still carries the 74 patch records and the dispatch-window snapshot. */

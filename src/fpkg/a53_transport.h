@@ -53,9 +53,9 @@ void fpkg_critical_notifications_reset(void);
 int fpkg_has_critical_notification(void);
 void fpkg_notify_critical(const char *format, ...);
 
-/* 14.23 alias-L2 bootstrap low-level mailbox helpers.  These use the same
- * coredump mailbox initialized by a53_transport_initialize(), never the
- * far-write aperture. */
+/* Alias-L2 bootstrap low-level mailbox helpers for 14.00-14.42.  These use
+ * the same coredump mailbox initialized by a53_transport_initialize(), never
+ * the removed far-write aperture. */
 int a53_transport_alias_send_1423(const void *request, uint32_t request_size,
                                   uint32_t spin_off, uint32_t spin_val,
                                   uint32_t spin_ms);

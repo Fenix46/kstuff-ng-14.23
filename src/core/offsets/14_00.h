@@ -3,6 +3,8 @@
 #define OFFSETS_14_00_H
 #include "../offsets.h"
 
+// 14.00 offsets; shared A53 layout verified from a53_1400.elf
+
 START_FW(1400)
 DEF(allproc, 0x28d9ea0)
 DEF(idt, 0x2f04300)

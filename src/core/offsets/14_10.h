@@ -3,6 +3,8 @@
 #define OFFSETS_14_10_H
 #include "../offsets.h"
 
+// Verified against kernel_1410.elf (inner ELF sha256 c455ae270d260883761d7b4d9aa3876847e69d3f5c12164c0bcdade5b454abc7)
+
 START_FW(1410)
 DEF(allproc, 0x28d9ea0)
 DEF(idt, 0x2f04300)
