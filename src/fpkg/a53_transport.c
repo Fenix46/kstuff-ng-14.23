@@ -2717,17 +2717,37 @@ int a53_transport_alias_send_1423(const void *request, uint32_t request_size,
         int events = 0;
         memset(&event, 0, sizeof(event));
         if (spin_ms) {
-            /* Keep overwriting the builder word for the whole race window.
-             * Do not stop at an early kqueue readability notification: the
-             * A53 builder may not have consumed buffer+0x4044 yet. */
-            const uint64_t end = alias_1423_now_ms() + spin_ms;
+            /* Keep overwriting the builder word until the coredump event is
+             * readable, then for a short grace window so the command-2
+             * response builder has consumed buffer+0x4044.  The old code
+             * spun for the full spin_ms window even though the event was
+             * already readable after ~2.5-2.9 s. */
+            const uint64_t grace_ms = 300;
+            const uint64_t spin_start = alias_1423_now_ms();
+            const uint64_t end = spin_start + spin_ms;
+            const struct timespec poll_ts = {0, 0};
+            uint64_t event_ms = 0, last_poll = 0;
             do {
                 if (kernel_copyin(&spin_val, buffer + spin_off,
                                   sizeof(spin_val)) != 0)
                     break;
+                const uint64_t now = alias_1423_now_ms();
+                if (events == 0 && now - last_poll >= 5) {
+                    last_poll = now;
+                    const int ev = kevent(kq, NULL, 0, &event, 1, &poll_ts);
+                    if (ev > 0 || (ev < 0 && errno != EINTR)) {
+                        events = ev;
+                        event_ms = now - spin_start;
+                    }
+                }
+                if (events != 0 && now - spin_start >= event_ms + grace_ms)
+                    break;
             } while (alias_1423_now_ms() < end);
-        }
-        {
+            if (events == 0) {
+                const struct timespec timeout = {15, 0};
+                events = kevent_retry_eintr(kq, NULL, 0, &event, 1, &timeout);
+            }
+        } else {
             const struct timespec timeout = {15, 0};
             events = kevent_retry_eintr(kq, NULL, 0, &event, 1, &timeout);
         }
