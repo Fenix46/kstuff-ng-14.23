@@ -603,7 +603,17 @@ static int run_install_locked(void)
      * kernel R/W pipe. Keep ShellUI patching out until transport shutdown. */
     kstuff_krw_lock();
     a53_transport_shutdown();
+    struct timespec diag_ts0, diag_ts1;
+    clock_gettime(CLOCK_MONOTONIC, &diag_ts0);
     result = install_patch();
+    clock_gettime(CLOCK_MONOTONIC, &diag_ts1);
+    {
+        const int64_t diag_ns = (int64_t)(diag_ts1.tv_sec - diag_ts0.tv_sec) * 1000000000LL
+                              + (int64_t)(diag_ts1.tv_nsec - diag_ts0.tv_nsec);
+        const uint64_t diag_ms = diag_ns > 0 ? (uint64_t)(diag_ns / 1000000LL) : 0;
+        klog_printf("kstuff-ng: DIAG INSTALL result=%d total_ms=%lu\n",
+                    result, (unsigned long)diag_ms);
+    }
     a53_transport_shutdown();
     kstuff_krw_unlock();
     /* A transport may report an uncertain A53 state while returning a
