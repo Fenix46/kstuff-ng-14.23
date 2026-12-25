@@ -91,8 +91,37 @@ static void reset_fpkg_transient_state(void)
 #define FPKG_PFS_PLAINTEXT_XTS_HANDLE  (UINT32_MAX - 2u)
 #define FPKG_PFS_PLAINTEXT_CMAC_HANDLE (UINT32_MAX - 3u)
 
-#define IDX_TO_HANDLE(x) (0x13374100 | ((uint8_t)((x)+1)))
-#define HANDLE_TO_IDX(x) ((((x) & 0xffffff00) == 0x13374100 ? ((int)(uint8_t)(x)) : (int)0) - 1)
+/*
+ * Legacy verifySuperBlock resumes at the mailbox return, so the kernel's
+ * registerMountKey() inserts the returned handles into a global mount-key
+ * RB tree keyed by handle alone.  ClearKey (which would erase them) is
+ * emulated, so reusing the same 0x13374100|idx handles on the next mount
+ * makes registerMountKey() fail with EEXIST (-17).  Stamp each pair with a
+ * fresh generation in the middle bytes: the top byte stays 0x13 and the low
+ * byte stays the fake-key index.
+ */
+static uint32_t s_fpkg_handle_generation;
+
+static uint32_t fpkg_next_handle_generation(void)
+{
+    uint32_t g = __atomic_load_n(&s_fpkg_handle_generation, __ATOMIC_RELAXED);
+    if(!g)
+    {
+        g = (uint32_t)(uelf_rdtsc() >> 16);
+        if(!g)
+            g = 1;
+    }
+    g = (g + 1) & 0xffffu;
+    if(!g)
+        g = 1;
+    __atomic_store_n(&s_fpkg_handle_generation, g, __ATOMIC_RELAXED);
+    return g;
+}
+
+#define IDX_TO_HANDLE(x) (0x13000000u \
+    | ((__atomic_load_n(&s_fpkg_handle_generation, __ATOMIC_RELAXED) & 0xffffu) << 8) \
+    | (uint32_t)(uint8_t)((x)+1))
+#define HANDLE_TO_IDX(x) ((((uint32_t)(x) & 0xff000000u) == 0x13000000u ? ((int)(uint8_t)(x)) : (int)0) - 1)
 
 static const uint8_t fpkg_plaintext_seed_marker[16] =
     "PPRPLAIN-NOAUTH!";
@@ -1866,6 +1895,7 @@ int try_handle_fpkg_mailbox(uint64_t* regs, uint64_t lr)
         uint8_t ek[32] = {}, sk[32] = {};
         if(pfs_derive_fake_keys(eekpfs, crypt_seed, ek, sk))
         {
+            (void)fpkg_next_handle_generation();
             int key1 = register_fake_key(ek);
             if(key1 >= 0)
             {
@@ -1947,6 +1977,8 @@ int try_handle_fpkg_mailbox(uint64_t* regs, uint64_t lr)
 enum {
     /* 14.22 verifyImage: `call sx_xlock` returns to 0x8048ec8e, the mailbox call to 0x8048ee44; the low region is identical on 14.00. */
     FPKG_P2_LOCK_RETURN_DELTA = 0x1b6,
+    /* 14.10 verifySuperBlock: sx_xlock return is 0x17d before sceSblServiceMailbox_lr_verifySuperBlock. */
+    FPKG_P2_SUPER_LOCK_RETURN_DELTA = 0x17d,
     /* 14.22 sceSblPfsClearKey: `call sx_xlock` returns to 0x80490088, 0x259 before clear_key_missing (0x804902e1) and 0x386 before the first mailbox lr (0x8049040e). */
     FPKG_P2_CLEAR_LOCK_RETURN_DELTA = 0x259,
     FPKG_P2_CLEAR_MAILBOX_LR_DELTA = 0x386,
@@ -1980,6 +2012,12 @@ enum {
     FPKG_P2_FAIL_CLEAR_FRAME = 1 << 13,
     FPKG_P2_FAIL_CLEAR_UNTRACKED = 1 << 14,
     FPKG_P2_FAIL_NATIVE_KEY = 1 << 15,
+    FPKG_P2_FAIL_SUPER_PTR = 1 << 16,
+    FPKG_P2_FAIL_SUPER_LAYOUT = 1 << 17,
+    FPKG_P2_FAIL_SUPER_SEED = 1 << 18,
+    FPKG_P2_FAIL_SUPER_DERIVE = 1 << 19,
+    FPKG_P2_FAIL_SUPER_KEYS = 1 << 20,
+    FPKG_P2_FAIL_SUPER_COPY = 1 << 21,
 };
 
 static uint64_t fpkg_p2_lock_return(void)
@@ -1991,6 +2029,16 @@ static uint64_t fpkg_p2_lock_return(void)
         return 0;
     return (uint64_t)sceSblServiceMailbox_lr_verifyImage
          - FPKG_P2_LOCK_RETURN_DELTA;
+}
+
+static uint64_t fpkg_p2_super_lock_return(void)
+{
+    const struct fpkg_firmware_profile* profile = get_fpkg_profile();
+    if(FWVER < 0x1400 || !profile
+    || profile->verify_success_abi != FPKG_VERIFY_SUCCESS_PACKED_STACK_150)
+        return 0;
+    return (uint64_t)sceSblServiceMailbox_lr_verifySuperBlock
+         - FPKG_P2_SUPER_LOCK_RETURN_DELTA;
 }
 
 static uint64_t fpkg_p2_clear_lock_return(void)
@@ -2616,24 +2664,35 @@ static int fpkg_p2_hijack_lock_return(const uint64_t* regs, uint64_t td)
         return 0;
     uint64_t kind = fpkg_scope_for_thread(td) & FPKG_SCOPE_KIND_MASK;
     uint64_t targets[2] = { 0, 0 };
-    if(kind == KSTUFF_FPKG_SCOPE_FPKG_MOUNT
+    uint64_t tags[2] = { 0, 0 };
+    if(kind == KSTUFF_FPKG_SCOPE_GAME_MOUNT)
+    {
+        targets[0] = fpkg_p2_super_lock_return();
+        tags[0] = KSTUFF_FPKG_P2_SUPER_TAG;
+    }
+    else if(kind == KSTUFF_FPKG_SCOPE_FPKG_MOUNT
     && current_fpkg_plaintext_session_pending())
+    {
         targets[0] = fpkg_p2_lock_return();
-    // A failed FPKG nmount rolls back through ClearKey inside the mount syscall, so both FPKG scopes take that target.
+        tags[0] = KSTUFF_FPKG_P2_TAG;
+    }
+    // A failed FPKG nmount rolls back through ClearKey inside the mount syscall; GAME_UNMOUNT also clears the legacy fake-key pair.
     if(kind == KSTUFF_FPKG_SCOPE_FPKG_MOUNT
-    || kind == KSTUFF_FPKG_SCOPE_FPKG_UNMOUNT)
+    || kind == KSTUFF_FPKG_SCOPE_FPKG_UNMOUNT
+    || kind == KSTUFF_FPKG_SCOPE_GAME_UNMOUNT)
+    {
         targets[1] = fpkg_p2_clear_lock_return();
+        tags[1] = KSTUFF_FPKG_P2_CLEAR_TAG;
+    }
     if(!targets[0] && !targets[1])
         return 0;
     struct kstuff_fpkg_scope* scope = fpkg_p2_scope_slot(td);
     if(!scope)
         return 0;
-    // Every frame up to verifyImage/ClearKey pushes rbp (14.22 sx_xlock 0x80e78f30 included), so the return slot is on the rbp chain.
+    // Every frame up to verifyImage/verifySuperBlock/ClearKey pushes rbp (14.22 sx_xlock 0x80e78f30 included), so the return slot is on the rbp chain.
     int which;
     uint64_t slot = fpkg_p2_find_return_slot(regs, targets, 2, &which);
-    return slot && fpkg_p2_plant_tag(scope, slot,
-                                     which ? KSTUFF_FPKG_P2_CLEAR_TAG
-                                           : KSTUFF_FPKG_P2_TAG);
+    return slot && fpkg_p2_plant_tag(scope, slot, tags[which]);
 }
 
 /*
@@ -2796,6 +2855,7 @@ static uint64_t fpkg_p2_emulate_verify_image(uint64_t* regs)
             KLOGK(KLOGK_URGENT, "P2 native key derive failed cid=%s", cid_text);
             return FPKG_P2_FAIL_NATIVE_KEY;
         }
+        (void)fpkg_next_handle_generation();
         fake_xts = register_fake_key(ek);
         if(fake_xts < 0)
             return FPKG_P2_FAIL_NATIVE_KEY;
@@ -2930,6 +2990,84 @@ static int fpkg_p2_pair_synthetic_or_fake(uint32_t xts_handle,
     return xts_key >= 0 && cmac_key >= 0 && xts_key != cmac_key;
 }
 
+static uint64_t fpkg_p2_emulate_verify_superblock(uint64_t* regs)
+{
+    const uint64_t rbp = regs[RBP];
+    if(!is_kernel_pointer(rbp))
+        return FPKG_P2_FAIL_SUPER_PTR;
+    const uint64_t sblock = regs[R15];
+    if(!is_kernel_pointer(sblock))
+        return FPKG_P2_FAIL_SUPER_PTR;
+    uint64_t sb_head[6];
+    if(copy_from_kernel(sb_head, sblock, sizeof(sb_head)))
+        return FPKG_P2_FAIL_SUPER_PTR;
+    int layout_ok = (sb_head[0] == 1 || sb_head[0] == 2)
+                 && sb_head[1] > 0x01332a0a
+                 && ((uint32_t)(sb_head[3] >> 32) & 0xffff)
+                                        == FPKG_PFS_MODE_NATIVE_ENCRYPTED
+                 && sb_head[4] == 0x10000;
+    uint64_t super_arg = 0;
+    uint64_t sb_size = 0;
+    uint64_t cmd_arg = 0;
+    if(!layout_ok
+    || kpeek64_checked(rbp + 0x10, &super_arg) || super_arg != sblock
+    || kpeek64_checked(rbp + 0x18, &sb_size) || sb_size != FPKG_SUPERBLOCK_SIZE
+    || kpeek64_checked(rbp + 0x20, &cmd_arg)
+    || (uint32_t)cmd_arg < 1 || (uint32_t)cmd_arg > 4)
+        return FPKG_P2_FAIL_SUPER_LAYOUT;
+    uint8_t crypt_seed[16];
+    if(copy_from_kernel(crypt_seed, sblock + 0x370, sizeof(crypt_seed)))
+        return FPKG_P2_FAIL_SUPER_SEED;
+    const uint64_t candidates[2] = { regs[R13], regs[RBX] };
+    uint8_t eekpfs[256];
+    uint8_t ek[32] = {0}, sk[32] = {0};
+    int candidate = -1;
+    for(int i = 0; i < 2; i++)
+    {
+        if(!is_kernel_pointer(candidates[i]))
+            continue;
+        if(copy_from_kernel(eekpfs, candidates[i], sizeof(eekpfs)))
+            continue;
+        if(pfs_derive_fake_keys(eekpfs, crypt_seed, ek, sk))
+        {
+            candidate = i;
+            break;
+        }
+    }
+    if(candidate < 0)
+        return FPKG_P2_FAIL_SUPER_DERIVE;
+    (void)fpkg_next_handle_generation();
+    int key1 = register_fake_key(ek);
+    if(key1 < 0)
+        return FPKG_P2_FAIL_SUPER_KEYS;
+    int key2 = register_fake_key(sk);
+    if(key2 < 0)
+    {
+        unregister_fake_key(key1);
+        return FPKG_P2_FAIL_SUPER_KEYS;
+    }
+    uint8_t request[0x80];
+    memset(request, 0, sizeof(request));
+    uint32_t* response = (uint32_t*)request;
+    response[0] = 0;
+    response[1] = 0;
+    response[2] = IDX_TO_HANDLE(key1);
+    response[3] = IDX_TO_HANDLE(key2);
+    if(copy_to_kernel(rbp - 0x130, request, sizeof(request))
+    || copy_u64_to_kernel(rbp - 0x168, ~0ull)
+    || copy_u64_to_kernel(rbp - 0x170, 0)
+    || copy_u64_to_kernel(rbp - 0x178, 0)
+    || copy_u64_to_kernel(rbp - 0x180, 0))
+    {
+        unregister_fake_key(key2);
+        unregister_fake_key(key1);
+        return FPKG_P2_FAIL_SUPER_COPY;
+    }
+    regs[RAX] = 0;
+    regs[RIP] = (uint64_t)sceSblServiceMailbox_lr_verifySuperBlock;
+    return 0;
+}
+
 static uint64_t fpkg_p2_emulate_clear_key(uint64_t* regs,
                                           struct kstuff_fpkg_scope* scope,
                                           uint64_t td)
@@ -2972,8 +3110,7 @@ static uint64_t fpkg_p2_emulate_clear_key(uint64_t* regs,
         unregister_fake_handle(xts_handle);
         unregister_fake_handle(cmac_handle);
     }
-    // FD/FC (and fake handles) are never in the tree, so -2 would fail the unmount forever even after the count was lost (e.g. kstuff reloaded).
-    if(release_fpkg_plaintext_key_pair(NULL, NULL))
+    else if(release_fpkg_plaintext_key_pair(NULL, NULL))
         forget_current_fpkg_plaintext_key_pair();
     else
         failure = FPKG_P2_FAIL_CLEAR_UNTRACKED;
@@ -2983,11 +3120,14 @@ static uint64_t fpkg_p2_emulate_clear_key(uint64_t* regs,
     observe_current_syscall_emulated();
     __atomic_fetch_add(&shared_area.p2_clear.emulated, 1, __ATOMIC_RELAXED);
     KLOGK(KLOGK_ROUTINE, "P2 clear emulated td=%lx fail=0x%lx", td, failure);
-    // The synthetic pair was this syscall's only SblPfs:sx target, so the poison stops here instead of at syscall exit.
+    // ClearKey was this syscall's only SblPfs:sx target, so the poison stops here instead of at syscall exit.
     fpkg_p2_disarm_scope(scope, FPKG_P2_LOCK_SBL);
-    uint64_t cleanup = fpkg_p2_plant_cleanup(regs, td);
-    if(cleanup)
-        fpkg_p2_cleanup_fail(cleanup);
+    if(is_plaintext)
+    {
+        uint64_t cleanup = fpkg_p2_plant_cleanup(regs, td);
+        if(cleanup)
+            fpkg_p2_cleanup_fail(cleanup);
+    }
     return failure;
 }
 
@@ -2996,6 +3136,8 @@ static uint64_t fpkg_p2_tag_return(uint64_t tag)
 {
     if(tag == KSTUFF_FPKG_P2_TAG)
         return fpkg_p2_lock_return();
+    if(tag == KSTUFF_FPKG_P2_SUPER_TAG)
+        return fpkg_p2_super_lock_return();
     if(tag == KSTUFF_FPKG_P2_CLEAR_TAG)
         return fpkg_p2_clear_lock_return();
     if(tag == (KSTUFF_FPKG_P2_IDX_TAG | FPKG_P2_IDX_XTS))
@@ -3035,6 +3177,21 @@ int try_handle_fpkg_p2_return(uint64_t* regs)
                                                      &expected, 0, 0,
                                                      __ATOMIC_ACQ_REL,
                                                      __ATOMIC_ACQUIRE);
+    if(tag == KSTUFF_FPKG_P2_SUPER_TAG)
+    {
+        uint64_t failure = owned ? fpkg_p2_emulate_verify_superblock(regs)
+                                 : FPKG_P2_FAIL_SCOPE;
+        if(failure)
+            __atomic_store_n(&shared_area.gp_probe.p2_last_failure, failure,
+                             __ATOMIC_RELEASE);
+        else
+            __atomic_fetch_add(&shared_area.gp_probe.p2_emulated, 1,
+                               __ATOMIC_RELAXED);
+        KLOGK(failure ? KLOGK_URGENT : KLOGK_ROUTINE,
+              "P2 super %s td=%lx fail=0x%lx", failure ? "failed" : "emulated",
+              td, failure);
+        return 1;
+    }
     if(tag == KSTUFF_FPKG_P2_CLEAR_TAG)
     {
         uint64_t failure = owned ? fpkg_p2_emulate_clear_key(regs, scope, td)
@@ -3108,23 +3265,33 @@ void handle_fpkg_syscall(uint64_t* regs, int is_nmount, int is_fpkg)
 #if KSTUFF_KELF_NO_TF
     // A DR write raises #SX on 14.xx, so the only per-syscall work left is arming the lock poisons (nmount) or re-reserving indices (unmount).
 #if KSTUFF_FPKG_P2
-    if(is_fpkg && is_nmount)
+    if(is_nmount)
     {
         struct kstuff_fpkg_scope* scope = fpkg_p2_current_scope();
-        if(current_fpkg_plaintext_session_pending()
-        && fpkg_p2_arm(scope, FPKG_P2_LOCKS)
-        && start_syscall_with_exit_hook(regs, SYSCALL_EXIT_FPKG_P2_DISARM))
-            fpkg_p2_release_scope(scope);
+        if(is_fpkg && current_fpkg_plaintext_session_pending())
+        {
+            if(fpkg_p2_arm(scope, FPKG_P2_LOCKS)
+            && start_syscall_with_exit_hook(regs, SYSCALL_EXIT_FPKG_P2_DISARM))
+                fpkg_p2_release_scope(scope);
+        }
+        else if(!is_fpkg)
+        {
+            // GAME_MOUNT: no-TF verifySuperBlock emulation via the SblPfs:sx lock return (legacy PS4 FPKG path).
+            if(fpkg_p2_arm(scope, FPKG_P2_LOCK_SBL)
+            && start_syscall_with_exit_hook(regs, SYSCALL_EXIT_FPKG_P2_DISARM))
+                fpkg_p2_release_scope(scope);
+        }
     }
-    else if(is_fpkg)
+    else
     {
         struct kstuff_fpkg_scope* scope = fpkg_p2_current_scope();
         uint64_t exit_flags = 0;
-        // Every FPKG unmount is armed, not just tracked pairs, so ClearKey's -2 on FD/FC cannot start a retry storm after a lost count; unmount never needs "kms".
+        // Every FPKG/GAME unmount is armed, so ClearKey's error on FD/FC or legacy fake keys cannot fail the unmount; unmount never needs "kms".
         if(fpkg_p2_arm(scope, FPKG_P2_LOCK_SBL))
             exit_flags |= SYSCALL_EXIT_FPKG_P2_DISARM;
         // Stock cleanup_a53io_pkg_keys may put 0xfe/0xff back into the allocator, so take them again once the unmount is done.
-        if(__atomic_load_n(&shared_area.gp_probe.idx_reserved,
+        if(is_fpkg
+        && __atomic_load_n(&shared_area.gp_probe.idx_reserved,
                            __ATOMIC_ACQUIRE))
             exit_flags |= SYSCALL_EXIT_FPKG_P2_RESERVE;
         if(exit_flags && start_syscall_with_exit_hook(regs, exit_flags)
